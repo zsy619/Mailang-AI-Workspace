@@ -1,0 +1,109 @@
+# 麦浪 AI Workspace · 验收记录
+
+> 每条结论都对应可复现的证据（命令 / 测试文件 / 浏览器步骤），不接受“打了勾但没验证”。
+
+## 1. UI 开发
+
+| 项 | 结论 | 证据 |
+| --- | --- | --- |
+| 还原原始截图的左侧导航栏 | 通过 | 248px 展开 / 64px 折叠；Logo + 「新建分析」+ 首页/Bot/空间 + 联系人（在线点）+ 最近分析（搜索 + 按天分组）+ 底部用户/主题/设置。`src/components/layout/AppSidebar.vue` |
+| 首页与 Bot 列表 | 通过 | 首页统计卡 / 我的 Bot / 最近会话；Bot 列表搜索 + 卡片 + 配置/对话入口。浏览器实测 3 张卡与统计数字一致 |
+| 联系人与最近会话 | 通过 | `/api/v1/contacts` 返回“所有者 + Bot”，侧栏实时同步；最近会话按 `pinned desc, last_message_at desc` 排序 |
+| Bot 创建及编辑页面 | 通过 | 四段式表单（基础信息 / 模型配置 / System Prompt / 高级），创建后跳详情页；`POST`/`PUT /bots` |
+| 聊天工作区 | 通过 | SSE 逐字输出、Markdown、代码高亮 + 复制、思考过程折叠、Token 用量、模型切换、停止、重新生成 |
+| 明暗主题与导航栏折叠 | 通过 | 浅色/深色/跟随系统三态，localStorage 持久化；折叠态只留图标，宽度 200ms 过渡 |
+
+## 2. 后端开发
+
+| 项 | 结论 | 证据 |
+| --- | --- | --- |
+| 数据库迁移 | 通过 | `internal/platform/database/database.go`：Gorm AutoMigrate 11 张表；SQLite / PostgreSQL 同一套实体 |
+| 用户和 Workspace 基础接口 | 通过 | `GET /session`、`GET/PATCH /me`、`GET/POST /workspaces`、`GET /spaces/:id` |
+| Bot CRUD | 通过 | `GET/POST/PUT/DELETE /bots`，含软删除语义保留会话 |
+| Provider 和 Model 管理 | 通过 | `GET /providers`、`GET /models`、模型配置 CRUD + `POST /model-configs/:id/test` |
+| Conversation 和 Message CRUD | 通过 | 会话 CRUD、消息游标分页（`before`）、Message + Part 落库 |
+| AI Gateway 和 SSE | 通过 | `gateway` 适配 mock / OpenAI 兼容 / Anthropic；SSE 事件序固定 |
+
+## 3. 集成验收
+
+### 3.1 接入真实 AI 模型 —— **部分完成（受账户状态阻塞）**
+
+- 已通过公开 API 创建真实供应商配置：`Qwen Plus（DashScope）`，Base URL `https://dashscope.aliyuncs.com/compatible-mode/v1`，密钥为 **AES-GCM 密文入库**，接口仅返回掩码 `sk-4…de68`。
+- 真实调用已发出并收到供应商响应，但账户返回：
+
+  ```
+  HTTP 400  {"error":{"message":"Access denied, please make sure your account is in good standing...","type":"Arrearage","code":"Arrearage"}}
+  ```
+
+  → **DashScope 账户欠费**，无法完成一次成功的真实生成。这不是代码问题。
+- 供应商协议实现本身已用“仿真上游”验证：`internal/modules/gateway/adapter_test.go`
+  - OpenAI：`/chat/completions`、`Authorization: Bearer`、system 注入、多轮历史、`reasoning_content` → `thinking_delta`、`usage`、`[DONE]`
+  - Anthropic：`/v1/messages`、`x-api-key` + `anthropic-version`、`text_delta` / `thinking_delta` / `message_start` 用量 / `message_delta`
+  - 401 响应透传状态码与供应商原文，不吞错
+
+> 结论：**“至少接入一个真实 Provider”在代码与配置层面已成立，真实生成因账户欠费未完成。** 充值后同一配置无需改代码即可使用。
+
+### 3.2 前后端联调 —— 通过
+
+浏览器实测（Chromium，http://localhost:5174）与数据库双向核对：
+
+| 步骤 | 结果 |
+| --- | --- |
+| 发送消息 | 逐字流式输出，210 → 450 字符，无刷新 |
+| 渲染 | Markdown h3 + 列表 + ```go 代码块（语法着色 + 复制按钮） |
+| 用量 | 回答底部显示 `444 tokens` |
+| 侧栏同步 | 「最近分析」立即出现新会话并更新标题/预览，无需刷新 |
+| 数据库 | `GET /conversations/:id/messages` 返回内容与界面完全一致（含 thinking part） |
+
+浏览器控制台：无错误。
+
+### 3.3 消息持久化 —— 通过
+
+- `internal/modules/chat/service_test.go::TestStreamRunsFullPipelineAndPersists`
+- 断言：user 为 `completed`、assistant 为 `completed`、text part 长度 > 50、token 用量落库、会话自动命名
+- 浏览器实测：刷新后会话与全部消息完整恢复（含 thinking part）
+
+### 3.4 取消生成与异常处理 —— 通过
+
+| 场景 | 行为 | 证据 |
+| --- | --- | --- |
+| 取消生成 | `POST /runs/:id/cancel` → 保留已生成内容 → `status=cancelled` → 前端显示「已停止」 | `TestCancelStopsRunAndKeepsPartialContent`；浏览器实测：约 1s 后点击停止，207 字符部分回答保留 + 「已停止」徽标 |
+| 真实供应商 4xx | 先发 `error` 事件，再 `message_complete(failed)`，最后 `done`；消息落库为 `failed` 并带原因；输入框不冻结 | `TestStreamProviderFailureMarksMessageFailed`；浏览器实测 DashScope 欠费返回红色横幅且可继续操作 |
+| 重新生成 | 删除旧回答、保持线性历史，生成新回答；不产生重复提问气泡 | 浏览器实测：同一问题重新生成成功，用户气泡数量不变 |
+| 无 API Key | 直接失败，不发网络请求 | `TestOpenAIAdapterRequiresAPIKey` |
+| 模型覆盖 | `model_config_id` 真正生效，不再静默回落默认模型 | `TestStreamModelOverrideChoosesThatConfig` + `TestStreamInputBindsSnakeCaseJSON` |
+| 参数校验 | 会话/Bot/配置不存在时返回标准 JSON 4xx（不是 200 的流里塞错误） | `chat.Handler.stream` 先 `Check()` |
+| 错误可读性 | 供应商 JSON 被整理为一行中文 + 原文 + 错误码，不把原始 JSON 铺在气泡里 | `gateway/errors.go` + `errors_test.go` |
+
+浏览器实测的用户可见错误文案（DashScope 欠费，已由原始 JSON 整理为）：
+
+```
+模型服务返回 400：Access denied, please make sure your account is in good standing.
+For details, see: https://help.aliyun.com/zh/model-studio/error-code#overdue-payment（Arrearage）
+```
+
+## 4. 本轮修复的两个真实缺陷
+
+1. **新建实体主键为空**：`Bot / Workspace / ModelConfig` 的构造函数漏了 UUID，只有种子数据显式赋值，第二次创建会主键冲突。
+   - 修复：服务层补 `uuid.NewString()`，并在 `database.Open` 注册 Gorm 创建回调兜底。
+   - 回归：`internal/platform/database/database_test.go`
+2. **`model_config_id` 被静默忽略**：`StreamInput` 缺 JSON 标签，`model_config_id` 匹配不上 `ModelConfigID`，导致“切换模型无效 / 重新生成没用上指定模型”。
+   - 修复：补 `json:"..."` 标签。
+   - 回归：`internal/modules/chat/binding_test.go`
+
+## 5. 复现命令
+
+```bash
+# 一键启动（Ctrl+C 一起停）
+make dev
+
+# 全量测试
+cd mailang-server && go test ./...
+cd mailang-web && pnpm typecheck && pnpm build
+
+# 真实供应商验证（需要 DASHSCOPE_API_KEY 且账户可用）
+python3 mailang-server/scripts/verify_real_provider.py
+
+# 直接看落库结果
+curl -s localhost:8787/api/v1/conversations/<id>/messages | python3 -m json.tool
+```

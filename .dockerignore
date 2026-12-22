@@ -1,0 +1,15 @@
+.git
+.github
+**/node_modules
+**/dist
+**/bin
+**/data
+**/*.db
+**/*.sqlite
+**/.DS_Store
+**/*.log
+.env
+.env.*
+!.env.example
+mailang-docs
+README.md

@@ -1,0 +1,129 @@
+// Package router wires transports to module handlers. Handlers stay thin: all
+// business rules live in the module services.
+package router
+
+import (
+	"context"
+	"net/http"
+	"strings"
+
+	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/cloudwego/hertz/pkg/app/server"
+	"gorm.io/gorm"
+
+	"github.com/mailang/mailang-server/internal/config"
+	"github.com/mailang/mailang-server/internal/modules/bot"
+	"github.com/mailang/mailang-server/internal/modules/chat"
+	"github.com/mailang/mailang-server/internal/modules/conversation"
+	"github.com/mailang/mailang-server/internal/modules/gateway"
+	"github.com/mailang/mailang-server/internal/modules/identity"
+	"github.com/mailang/mailang-server/internal/modules/models"
+	"github.com/mailang/mailang-server/internal/modules/skill"
+	"github.com/mailang/mailang-server/internal/modules/workspace"
+	"github.com/mailang/mailang-server/internal/platform/security"
+)
+
+type Deps struct {
+	Config   *config.Config
+	DB       *gorm.DB
+	Cipher   *security.Cipher
+	Registry *gateway.Registry
+}
+
+func New(deps Deps) *server.Hertz {
+	h := server.Default(
+		server.WithHostPorts(deps.Config.HTTPAddr),
+		// 请求体上限 1MB：没有它，一条超大消息就能把内存与数据库拖死。
+		server.WithMaxRequestBodySize(1<<20),
+	)
+
+	h.Use(cors())
+
+	h.GET("/healthz", func(ctx context.Context, c *app.RequestContext) {
+		c.JSON(http.StatusOK, map[string]any{
+			"app":     "mailang",
+			"status":  "ok",
+			"version": "0.1.0",
+			"driver":  deps.Config.DBDriver,
+		})
+	})
+
+	// ---- services (dependency graph, explicit and acyclic) ----
+	identitySvc := identity.NewService(deps.DB)
+	wsSvc := workspace.NewService(deps.DB)
+	modelSvc := models.NewService(deps.DB, deps.Cipher)
+	botSvc := bot.NewService(deps.DB, modelSvc, nil) // conversation counter wired below
+	convSvc := conversation.NewService(deps.DB, botSvc)
+	botSvc = bot.NewService(deps.DB, modelSvc, convSvc) // second pass: now with the counter
+	skillSvc := skill.NewService(deps.DB)
+	chatSvc := chat.NewService(convSvc, botSvc, modelSvc, wsSvc, deps.Registry)
+
+	api := h.Group("/api/v1")
+	if deps.Config.AuthToken != "" {
+		api.Use(bearerAuth(deps.Config.AuthToken))
+	}
+
+	identity.NewHandler(identitySvc).Register(api)
+	workspace.NewHandler(wsSvc, identitySvc, botSvc, convSvc).Register(api)
+	models.NewHandler(modelSvc, wsSvc, func(ctx context.Context, r *models.Resolved) error {
+		return pingProvider(ctx, deps.Registry, r)
+	}).Register(api)
+	bot.NewHandler(botSvc, wsSvc, identitySvc).Register(api)
+	conversation.NewHandler(convSvc, wsSvc, identitySvc).Register(api)
+	skill.NewHandler(skillSvc).Register(api)
+	chat.NewHandler(chatSvc).Register(api)
+
+	return h
+}
+
+// pingProvider is the connectivity test: one tiny completion through the same
+// gateway every chat run uses.
+func pingProvider(ctx context.Context, reg *gateway.Registry, r *models.Resolved) error {
+	p, err := reg.Get(r.Protocol)
+	if err != nil {
+		return err
+	}
+	_, _, err = p.Chat(ctx, gateway.ProviderConfig{
+		BaseURL:     r.BaseURL,
+		APIKey:      r.APIKey,
+		ModelCode:   r.ModelCode,
+		Temperature: 0,
+		MaxTokens:   16,
+	}, &gateway.ChatRequest{
+		Messages: []gateway.Message{{Role: "user", Content: "ping"}},
+	})
+	return err
+}
+
+func cors() app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		origin := string(c.GetHeader("Origin"))
+		if origin == "" {
+			origin = "*"
+		}
+		c.Response.Header.Set("Access-Control-Allow-Origin", origin)
+		c.Response.Header.Set("Vary", "Origin")
+		c.Response.Header.Set("Access-Control-Allow-Credentials", "true")
+		c.Response.Header.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+		c.Response.Header.Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept")
+		c.Response.Header.Set("Access-Control-Max-Age", "86400")
+		if string(c.Method()) == http.MethodOptions {
+			c.AbortWithStatus(http.StatusNoContent)
+			return
+		}
+		c.Next(ctx)
+	}
+}
+
+func bearerAuth(token string) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		header := string(c.GetHeader("Authorization"))
+		if !strings.HasPrefix(header, "Bearer ") || strings.TrimPrefix(header, "Bearer ") != token {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, map[string]any{
+				"code": 40101, "message": "unauthorized", "data": nil,
+			})
+			return
+		}
+		c.Next(ctx)
+	}
+}

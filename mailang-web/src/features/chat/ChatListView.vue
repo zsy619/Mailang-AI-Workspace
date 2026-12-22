@@ -1,0 +1,248 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import {
+  MessageSquarePlus,
+  MessagesSquare,
+  Pin,
+  PinOff,
+  Search,
+  Trash2,
+} from 'lucide-vue-next'
+
+import PageHeader from '@/components/layout/PageHeader.vue'
+import Avatar from '@/components/ui/Avatar.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import ModalDialog from '@/components/ui/ModalDialog.vue'
+import { createConversation, deleteConversation, listConversations, updateConversation } from './api'
+import { listBots } from '@/features/bot/api'
+import type { Bot, Conversation } from '@/lib/types'
+import { useAppStore } from '@/stores/app'
+import { useToast } from '@/lib/toast'
+import { groupByDay, relativeTime } from '@/lib/utils'
+
+const router = useRouter()
+const app = useAppStore()
+const toast = useToast()
+
+const conversations = ref<Conversation[]>([])
+const bots = ref<Bot[]>([])
+const loading = ref(true)
+const query = ref('')
+const newOpen = ref(false)
+const selectedBotId = ref('')
+const creating = ref(false)
+const deleting = ref<Conversation | null>(null)
+
+const filtered = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  if (!q) return conversations.value
+  return conversations.value.filter(
+    (c) => c.title.toLowerCase().includes(q) || c.last_message_preview.toLowerCase().includes(q),
+  )
+})
+
+const grouped = computed(() => {
+  const map = new Map<string, Conversation[]>()
+  for (const item of filtered.value) {
+    const key = groupByDay(item.last_message_at || item.created_at)
+    map.set(key, [...(map.get(key) ?? []), item])
+  }
+  return Array.from(map.entries())
+})
+
+async function load() {
+  loading.value = true
+  try {
+    const [convData, botData] = await Promise.all([listConversations({ limit: 60 }), listBots()])
+    conversations.value = convData
+    bots.value = botData
+  } catch (err) {
+    toast.error((err as Error).message)
+  } finally {
+    loading.value = false
+  }
+}
+
+function openNew() {
+  selectedBotId.value = bots.value[0]?.id ?? ''
+  newOpen.value = true
+}
+
+async function create() {
+  if (!selectedBotId.value) {
+    toast.error('请先选择一个 Bot')
+    return
+  }
+  creating.value = true
+  try {
+    const conv = await createConversation({ bot_id: selectedBotId.value })
+    newOpen.value = false
+    app.bump()
+    router.push(`/chats/${conv.id}`)
+  } catch (err) {
+    toast.error((err as Error).message)
+  } finally {
+    creating.value = false
+  }
+}
+
+async function togglePin(conv: Conversation) {
+  try {
+    await updateConversation(conv.id, { pinned: !conv.pinned })
+    await load()
+    app.bump()
+  } catch (err) {
+    toast.error((err as Error).message)
+  }
+}
+
+async function remove() {
+  if (!deleting.value) return
+  try {
+    await deleteConversation(deleting.value.id)
+    toast.success('会话已删除')
+    deleting.value = null
+    await load()
+    app.bump()
+  } catch (err) {
+    toast.error((err as Error).message)
+  }
+}
+
+onMounted(() => void load())
+watch(() => app.revision, () => void load())
+</script>
+
+<template>
+  <div class="flex h-full min-h-0 flex-col">
+    <PageHeader title="对话" :description="`共 ${conversations.length} 个会话，按最近活动排序`">
+      <template #actions>
+        <div class="relative">
+          <Search :size="14" class="absolute left-2.5 top-1/2 -translate-y-1/2 text-dim2" />
+          <input v-model="query" class="ml-input h-9 w-[200px] pl-8" placeholder="搜索会话" type="search" />
+        </div>
+        <button type="button" class="ml-btn ml-btn-primary" @click="openNew">
+          <MessageSquarePlus :size="14" />
+          新建对话
+        </button>
+      </template>
+    </PageHeader>
+
+    <div class="min-h-0 flex-1 overflow-y-auto">
+      <div class="mx-auto w-full max-w-[960px] px-8 py-7">
+        <div v-if="loading && !conversations.length" class="space-y-2">
+          <div v-for="i in 5" :key="i" class="ml-skeleton h-[62px]" />
+        </div>
+
+        <EmptyState
+          v-else-if="!filtered.length"
+          :title="query ? '没有匹配的会话' : '还没有会话'"
+          :description="query ? '换个关键词试试。' : '选择一个 Bot 开始你的第一次对话。'"
+        >
+          <template #icon><MessagesSquare :size="20" /></template>
+          <template #action>
+            <button type="button" class="ml-btn ml-btn-primary" @click="openNew">
+              <MessageSquarePlus :size="14" />
+              新建对话
+            </button>
+          </template>
+        </EmptyState>
+
+        <div v-else class="space-y-5">
+          <section v-for="[day, items] in grouped" :key="day">
+            <h3 class="mb-2 px-1 text-[11px] font-semibold uppercase tracking-wide text-dim2">{{ day }}</h3>
+            <div class="overflow-hidden rounded-xl border border-line bg-surface">
+              <button
+                v-for="conv in items"
+                :key="conv.id"
+                type="button"
+                class="group flex w-full items-center gap-3 border-b border-line px-3.5 py-3 text-left transition last:border-b-0 hover:bg-hover"
+                @click="router.push(`/chats/${conv.id}`)"
+              >
+                <Avatar :avatar="conv.bot_avatar" :name="conv.bot_name" :size="32" />
+                <span class="min-w-0 flex-1">
+                  <span class="flex items-center gap-1.5">
+                    <Pin v-if="conv.pinned" :size="11" class="shrink-0 text-accent" />
+                    <span class="truncate text-[13px] font-medium text-ink">{{ conv.title }}</span>
+                  </span>
+                  <span class="mt-0.5 block truncate text-[11.5px] text-dim">
+                    {{ conv.last_message_preview || '暂无消息' }}
+                  </span>
+                </span>
+                <span class="hidden shrink-0 items-center gap-2 text-[11px] text-dim2 sm:flex">
+                  <span>{{ conv.bot_name }}</span>
+                  <span>·</span>
+                  <span>{{ conv.message_count }} 条</span>
+                  <span>·</span>
+                  <span>{{ relativeTime(conv.last_message_at || conv.created_at) }}</span>
+                </span>
+                <span class="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+                  <span
+                    class="rounded-md p-1.5 text-dim2 transition hover:bg-active hover:text-ink"
+                    :title="conv.pinned ? '取消置顶' : '置顶'"
+                    @click.stop="togglePin(conv)"
+                  >
+                    <PinOff v-if="conv.pinned" :size="13" />
+                    <Pin v-else :size="13" />
+                  </span>
+                  <span
+                    class="rounded-md p-1.5 text-dim2 transition hover:bg-active hover:text-red-500"
+                    title="删除"
+                    @click.stop="deleting = conv"
+                  >
+                    <Trash2 :size="13" />
+                  </span>
+                </span>
+              </button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <ModalDialog v-model="newOpen" title="新建对话" description="选择一个 Bot，为它开启一个全新的会话">
+      <div v-if="!bots.length" class="rounded-xl border border-dashed border-line px-4 py-6 text-center text-[12.5px] text-dim2">
+        还没有可用的 Bot，请先创建一个。
+      </div>
+      <div v-else class="max-h-[360px] space-y-1.5 overflow-y-auto">
+        <label
+          v-for="bot in bots"
+          :key="bot.id"
+          class="flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2.5 transition"
+          :class="selectedBotId === bot.id ? 'border-accent bg-accent-soft' : 'border-line hover:bg-hover'"
+        >
+          <input v-model="selectedBotId" type="radio" :value="bot.id" class="accent-[var(--ml-accent)]" />
+          <Avatar :avatar="bot.avatar" :name="bot.name" :size="30" />
+          <span class="min-w-0 flex-1">
+            <span class="block truncate text-[13px] font-medium text-ink">{{ bot.name }}</span>
+            <span class="block truncate text-[11.5px] text-dim">{{ bot.description || '未填写简介' }}</span>
+          </span>
+          <span class="ml-chip">{{ bot.model_display_name || '默认模型' }}</span>
+        </label>
+      </div>
+      <template #footer>
+        <button type="button" class="ml-btn" @click="newOpen = false">取消</button>
+        <button type="button" class="ml-btn ml-btn-primary" :disabled="creating || !bots.length" @click="create">
+          创建并进入
+        </button>
+      </template>
+    </ModalDialog>
+
+    <Teleport to="body">
+      <div v-if="deleting" class="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div class="fixed inset-0 bg-black/30 backdrop-blur-[2px]" @click="deleting = null" />
+        <div class="relative z-10 w-full max-w-[400px] rounded-2xl border border-line bg-surface p-5 shadow-[var(--ml-shadow-lift)]">
+          <h3 class="text-[15px] font-semibold text-ink">删除这个会话？</h3>
+          <p class="mt-1.5 text-[12.5px] leading-relaxed text-dim">
+            「{{ deleting.title }}」及其全部消息将被永久删除。
+          </p>
+          <div class="mt-5 flex justify-end gap-2">
+            <button type="button" class="ml-btn" @click="deleting = null">取消</button>
+            <button type="button" class="ml-btn ml-btn-danger" @click="remove">删除</button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+  </div>
+</template>

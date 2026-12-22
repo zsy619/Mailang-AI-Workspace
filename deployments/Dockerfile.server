@@ -1,0 +1,32 @@
+# 麦浪 AI Workspace · 后端镜像
+# 纯 Go SQLite 驱动（glebarez/sqlite），因此不需要 CGO / gcc。
+FROM golang:1.24-alpine AS builder
+
+WORKDIR /src
+
+# 依赖层缓存
+COPY mailang-server/go.mod mailang-server/go.sum ./
+RUN go mod download
+
+COPY mailang-server/ ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/mailang-server ./cmd/api
+
+FROM alpine:3.20
+
+RUN apk add --no-cache ca-certificates tzdata && adduser -D -H -u 10001 mailang
+WORKDIR /app
+
+COPY --from=builder /out/mailang-server /app/mailang-server
+RUN mkdir -p /app/data && chown -R mailang:mailang /app
+
+USER mailang
+EXPOSE 8787
+
+ENV MAILANG_ENV=prod \
+    MAILANG_HTTP_ADDR=:8787 \
+    MAILANG_DB_DRIVER=postgres
+
+HEALTHCHECK --interval=20s --timeout=3s --retries=5 \
+  CMD wget -qO- http://127.0.0.1:8787/healthz || exit 1
+
+CMD ["/app/mailang-server"]

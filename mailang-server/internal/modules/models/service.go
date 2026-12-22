@@ -1,0 +1,520 @@
+package models
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/google/uuid"
+
+	"github.com/mailang/mailang-server/internal/platform/security"
+	"github.com/mailang/mailang-server/pkg/apperr"
+)
+
+type Capabilities struct {
+	Streaming   bool `json:"streaming"`
+	Vision      bool `json:"vision"`
+	ToolCalling bool `json:"tool_calling"`
+	Reasoning   bool `json:"reasoning"`
+	Embedding   bool `json:"embedding"`
+}
+
+func parseCapabilities(csv string) Capabilities {
+	var caps Capabilities
+	for _, part := range strings.Split(csv, ",") {
+		switch strings.TrimSpace(part) {
+		case "streaming":
+			caps.Streaming = true
+		case "vision":
+			caps.Vision = true
+		case "tool_calling":
+			caps.ToolCalling = true
+		case "reasoning":
+			caps.Reasoning = true
+		case "embedding":
+			caps.Embedding = true
+		}
+	}
+	return caps
+}
+
+type ProviderDTO struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Protocol    string `json:"protocol"`
+	BaseURL     string `json:"base_url"`
+	Description string `json:"description"`
+}
+
+type ModelDTO struct {
+	ID            string       `json:"id"`
+	ProviderID    string       `json:"provider_id"`
+	ProviderName  string       `json:"provider_name"`
+	ModelCode     string       `json:"model_code"`
+	DisplayName   string       `json:"display_name"`
+	ContextWindow int          `json:"context_window"`
+	Capabilities  Capabilities `json:"capabilities"`
+}
+
+type ConfigDTO struct {
+	ID           string       `json:"id"`
+	WorkspaceID  string       `json:"workspace_id"`
+	ProviderID   string       `json:"provider_id"`
+	ProviderName string       `json:"provider_name"`
+	Protocol     string       `json:"protocol"`
+	ModelID      string       `json:"model_id"`
+	ModelCode    string       `json:"model_code"`
+	DisplayName  string       `json:"display_name"`
+	BaseURL      string       `json:"base_url"`
+	APIKeySet    bool         `json:"api_key_set"`
+	APIKeyHint   string       `json:"api_key_hint"`
+	Temperature  float64      `json:"temperature"`
+	MaxTokens    int          `json:"max_tokens"`
+	IsDefault    bool         `json:"is_default"`
+	Enabled      bool         `json:"enabled"`
+	Capabilities Capabilities `json:"capabilities"`
+	CreatedAt    string       `json:"created_at"`
+}
+
+// Resolved is what the AI gateway consumes: no gorm types, no ciphertext.
+type Resolved struct {
+	ConfigID      string
+	ProviderID    string
+	ProviderName  string
+	Protocol      string
+	BaseURL       string
+	APIKey        string
+	ModelCode     string
+	DisplayName   string
+	Temperature   float64
+	MaxTokens     int
+	ContextWindow int
+	Capabilities  Capabilities
+}
+
+type Service struct {
+	db     *gorm.DB
+	cipher *security.Cipher
+}
+
+func NewService(db *gorm.DB, cipher *security.Cipher) *Service {
+	return &Service{db: db, cipher: cipher}
+}
+
+func (s *Service) Providers(ctx context.Context) ([]ProviderDTO, error) {
+	var items []Provider
+	if err := s.db.WithContext(ctx).Order("created_at asc").Find(&items).Error; err != nil {
+		return nil, apperr.Wrap(err, "list providers")
+	}
+	out := make([]ProviderDTO, 0, len(items))
+	for _, p := range items {
+		out = append(out, ProviderDTO{ID: p.ID, Name: p.Name, Protocol: p.Protocol, BaseURL: p.BaseURL, Description: p.Description})
+	}
+	return out, nil
+}
+
+func (s *Service) providerNameMap(ctx context.Context) (map[string]Provider, error) {
+	var providers []Provider
+	if err := s.db.WithContext(ctx).Find(&providers).Error; err != nil {
+		return nil, apperr.Wrap(err, "load providers")
+	}
+	m := make(map[string]Provider, len(providers))
+	for _, p := range providers {
+		m[p.ID] = p
+	}
+	return m, nil
+}
+
+func (s *Service) Models(ctx context.Context, providerID string) ([]ModelDTO, error) {
+	q := s.db.WithContext(ctx).Order("created_at asc")
+	if providerID != "" {
+		q = q.Where("provider_id = ?", providerID)
+	}
+	var items []Model
+	if err := q.Find(&items).Error; err != nil {
+		return nil, apperr.Wrap(err, "list models")
+	}
+	providers, err := s.providerNameMap(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ModelDTO, 0, len(items))
+	for _, m := range items {
+		dto := s.toModelDTO(m)
+		dto.ProviderName = providers[m.ProviderID].Name
+		out = append(out, dto)
+	}
+	return out, nil
+}
+
+func (s *Service) toModelDTO(m Model) ModelDTO {
+	return ModelDTO{
+		ID:            m.ID,
+		ProviderID:    m.ProviderID,
+		ModelCode:     m.ModelCode,
+		DisplayName:   m.DisplayName,
+		ContextWindow: m.ContextWindow,
+		Capabilities:  parseCapabilities(m.Capabilities),
+	}
+}
+
+func (s *Service) Configs(ctx context.Context, workspaceID string) ([]ConfigDTO, error) {
+	var items []ModelConfig
+	if err := s.db.WithContext(ctx).Where("workspace_id = ?", workspaceID).Order("is_default desc, created_at asc").Find(&items).Error; err != nil {
+		return nil, apperr.Wrap(err, "list model configs")
+	}
+	providers, err := s.providerNameMap(ctx)
+	if err != nil {
+		return nil, err
+	}
+	modelsByID, err := s.modelMap(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ConfigDTO, 0, len(items))
+	for _, cfg := range items {
+		out = append(out, toConfigDTO(cfg, providers[cfg.ProviderID], modelsByID[cfg.ModelID]))
+	}
+	return out, nil
+}
+
+// DisplayNames 批量返回配置 id → 展示名，供 Bot 列表等场景避免 N+1。
+func (s *Service) DisplayNames(ctx context.Context, ids []string) (map[string]string, error) {
+	out := make(map[string]string, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var items []ModelConfig
+	if err := s.db.WithContext(ctx).Select("id", "display_name").Where("id IN ?", ids).Find(&items).Error; err != nil {
+		return nil, apperr.Wrap(err, "load model config names")
+	}
+	for _, it := range items {
+		out[it.ID] = it.DisplayName
+	}
+	return out, nil
+}
+
+func (s *Service) modelMap(ctx context.Context) (map[string]Model, error) {
+	var items []Model
+	if err := s.db.WithContext(ctx).Find(&items).Error; err != nil {
+		return nil, apperr.Wrap(err, "load models")
+	}
+	m := make(map[string]Model, len(items))
+	for _, it := range items {
+		m[it.ID] = it
+	}
+	return m, nil
+}
+
+func toConfigDTO(cfg ModelConfig, p Provider, m Model) ConfigDTO {
+	return ConfigDTO{
+		ID:           cfg.ID,
+		WorkspaceID:  cfg.WorkspaceID,
+		ProviderID:   cfg.ProviderID,
+		ProviderName: p.Name,
+		Protocol:     p.Protocol,
+		ModelID:      cfg.ModelID,
+		ModelCode:    cfg.ModelCode,
+		DisplayName:  cfg.DisplayName,
+		BaseURL:      cfg.BaseURL,
+		APIKeySet:    cfg.APIKeyCiphertext != "",
+		APIKeyHint:   cfg.APIKeyHint,
+		Temperature:  cfg.Temperature,
+		MaxTokens:    cfg.MaxTokens,
+		IsDefault:    cfg.IsDefault,
+		Enabled:      cfg.Enabled,
+		Capabilities: parseCapabilities(m.Capabilities),
+		CreatedAt:    cfg.CreatedAt.UTC().Format(time.RFC3339),
+	}
+}
+
+func (s *Service) GetConfig(ctx context.Context, id string) (*ModelConfig, error) {
+	var cfg ModelConfig
+	if err := s.db.WithContext(ctx).First(&cfg, "id = ?", id).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil, apperr.NotFound("model config not found")
+		}
+		return nil, apperr.Wrap(err, "load model config")
+	}
+	return &cfg, nil
+}
+
+func (s *Service) DefaultConfig(ctx context.Context, workspaceID string) (*ModelConfig, error) {
+	var cfg ModelConfig
+	err := s.db.WithContext(ctx).
+		Where("workspace_id = ? AND enabled = ?", workspaceID, true).
+		Order("is_default desc, created_at asc").
+		First(&cfg).Error
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil, apperr.NotFound("no enabled model config, add one in 设置 → 模型")
+		}
+		return nil, apperr.Wrap(err, "load default model config")
+	}
+	return &cfg, nil
+}
+
+// Resolve turns a config id (or the workspace default) into gateway-ready data.
+func (s *Service) Resolve(ctx context.Context, workspaceID, configID string) (*Resolved, error) {
+	var cfg *ModelConfig
+	var err error
+	if configID != "" {
+		cfg, err = s.GetConfig(ctx, configID)
+	} else {
+		cfg, err = s.DefaultConfig(ctx, workspaceID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	providers, err := s.providerNameMap(ctx)
+	if err != nil {
+		return nil, err
+	}
+	provider := providers[cfg.ProviderID]
+
+	apiKey := ""
+	if cfg.APIKeyCiphertext != "" {
+		apiKey, err = s.cipher.Decrypt(cfg.APIKeyCiphertext)
+		if err != nil {
+			return nil, apperr.Internal("failed to decrypt api key")
+		}
+	}
+	baseURL := cfg.BaseURL
+	if baseURL == "" {
+		baseURL = provider.BaseURL
+	}
+	modelsByID, err := s.modelMap(ctx)
+	if err != nil {
+		return nil, err
+	}
+	model := modelsByID[cfg.ModelID]
+
+	return &Resolved{
+		ConfigID:      cfg.ID,
+		ProviderID:    cfg.ProviderID,
+		ProviderName:  provider.Name,
+		Protocol:      provider.Protocol,
+		BaseURL:       baseURL,
+		APIKey:        apiKey,
+		ModelCode:     cfg.ModelCode,
+		DisplayName:   cfg.DisplayName,
+		Temperature:   cfg.Temperature,
+		MaxTokens:     cfg.MaxTokens,
+		ContextWindow: model.ContextWindow,
+		Capabilities:  parseCapabilities(model.Capabilities),
+	}, nil
+}
+
+type ConfigInput struct {
+	ProviderID  string   `json:"provider_id"`
+	ModelCode   string   `json:"model_code"`
+	DisplayName string   `json:"display_name"`
+	BaseURL     string   `json:"base_url"`
+	APIKey      string   `json:"api_key"`
+	Temperature *float64 `json:"temperature"`
+	MaxTokens   *int     `json:"max_tokens"`
+	IsDefault   *bool    `json:"is_default"`
+	Enabled     *bool    `json:"enabled"`
+}
+
+func (s *Service) CreateConfig(ctx context.Context, workspaceID string, in ConfigInput) (ConfigDTO, error) {
+	if in.ProviderID == "" || in.ModelCode == "" {
+		return ConfigDTO{}, apperr.BadRequest("provider_id 与 model_code 必填")
+	}
+	var provider Provider
+	if err := s.db.WithContext(ctx).First(&provider, "id = ?", in.ProviderID).Error; err != nil {
+		return ConfigDTO{}, apperr.NotFound("provider not found")
+	}
+	model, err := s.ensureModel(ctx, in.ProviderID, in.ModelCode, in.DisplayName)
+	if err != nil {
+		return ConfigDTO{}, err
+	}
+
+	cfg := &ModelConfig{
+		ID:          uuid.NewString(),
+		WorkspaceID: workspaceID,
+		ProviderID:  in.ProviderID,
+		ModelID:     model.ID,
+		ModelCode:   in.ModelCode,
+		DisplayName: firstNonEmpty(in.DisplayName, model.DisplayName, in.ModelCode),
+		BaseURL:     firstNonEmpty(in.BaseURL, provider.BaseURL),
+		Temperature: 0.7,
+		MaxTokens:   4096,
+		Enabled:     true,
+	}
+	if in.Temperature != nil {
+		cfg.Temperature = *in.Temperature
+	}
+	if in.MaxTokens != nil {
+		cfg.MaxTokens = *in.MaxTokens
+	}
+	if in.Enabled != nil {
+		cfg.Enabled = *in.Enabled
+	}
+	if in.APIKey != "" {
+		ciphertext, err := s.cipher.Encrypt(in.APIKey)
+		if err != nil {
+			return ConfigDTO{}, apperr.Wrap(err, "encrypt api key")
+		}
+		cfg.APIKeyCiphertext = ciphertext
+		cfg.APIKeyHint = security.Hint(in.APIKey)
+	}
+	if in.IsDefault != nil && *in.IsDefault {
+		s.db.WithContext(ctx).Model(&ModelConfig{}).Where("workspace_id = ?", workspaceID).Update("is_default", false)
+		cfg.IsDefault = true
+	}
+	if err := s.db.WithContext(ctx).Create(cfg).Error; err != nil {
+		return ConfigDTO{}, apperr.Wrap(err, "create model config")
+	}
+	providers, _ := s.providerNameMap(ctx)
+	return toConfigDTO(*cfg, providers[cfg.ProviderID], *model), nil
+}
+
+func (s *Service) UpdateConfig(ctx context.Context, workspaceID, id string, in ConfigInput) (ConfigDTO, error) {
+	cfg, err := s.GetConfig(ctx, id)
+	if err != nil {
+		return ConfigDTO{}, err
+	}
+	if cfg.WorkspaceID != workspaceID {
+		return ConfigDTO{}, apperr.Forbidden("model config belongs to another workspace")
+	}
+	if in.ProviderID != "" && in.ProviderID != cfg.ProviderID {
+		var provider Provider
+		if err := s.db.WithContext(ctx).First(&provider, "id = ?", in.ProviderID).Error; err != nil {
+			return ConfigDTO{}, apperr.BadRequest("provider not found")
+		}
+		cfg.ProviderID = provider.ID
+		if in.BaseURL == "" {
+			cfg.BaseURL = provider.BaseURL
+		}
+		if in.DisplayName == "" {
+			cfg.DisplayName = "" // 由下面的模型查找重新推导
+		}
+	}
+
+	// 统一解析模型：无论是因为换供应商还是换模型，都必须在该供应商下存在。
+	if in.ModelCode != "" || cfg.ModelID == "" {
+		code := cfg.ModelCode
+		if in.ModelCode != "" {
+			code = in.ModelCode
+		}
+		model, err := s.ensureModel(ctx, cfg.ProviderID, code, in.DisplayName)
+		if err != nil {
+			return ConfigDTO{}, err
+		}
+		cfg.ModelCode = model.ModelCode
+		cfg.ModelID = model.ID
+		if in.DisplayName == "" && strings.TrimSpace(cfg.DisplayName) == "" {
+			cfg.DisplayName = firstNonEmpty(model.DisplayName, model.ModelCode)
+		}
+	}
+	if in.DisplayName != "" {
+		cfg.DisplayName = in.DisplayName
+	}
+	if in.BaseURL != "" {
+		cfg.BaseURL = in.BaseURL
+	}
+	if in.APIKey != "" {
+		ciphertext, err := s.cipher.Encrypt(in.APIKey)
+		if err != nil {
+			return ConfigDTO{}, apperr.Wrap(err, "encrypt api key")
+		}
+		cfg.APIKeyCiphertext = ciphertext
+		cfg.APIKeyHint = security.Hint(in.APIKey)
+	}
+	if in.Temperature != nil {
+		cfg.Temperature = *in.Temperature
+	}
+	if in.MaxTokens != nil {
+		cfg.MaxTokens = *in.MaxTokens
+	}
+	if in.Enabled != nil {
+		cfg.Enabled = *in.Enabled
+	}
+	if in.IsDefault != nil && *in.IsDefault && !cfg.IsDefault {
+		s.db.WithContext(ctx).Model(&ModelConfig{}).Where("workspace_id = ?", workspaceID).Update("is_default", false)
+		cfg.IsDefault = true
+	}
+	if err := s.db.WithContext(ctx).Save(cfg).Error; err != nil {
+		return ConfigDTO{}, apperr.Wrap(err, "update model config")
+	}
+	providers, _ := s.providerNameMap(ctx)
+	modelsByID, _ := s.modelMap(ctx)
+	return toConfigDTO(*cfg, providers[cfg.ProviderID], modelsByID[cfg.ModelID]), nil
+}
+
+func (s *Service) DeleteConfig(ctx context.Context, workspaceID, id string) error {
+	cfg, err := s.GetConfig(ctx, id)
+	if err != nil {
+		return err
+	}
+	if cfg.WorkspaceID != workspaceID {
+		return apperr.Forbidden("model config belongs to another workspace")
+	}
+	if err := s.db.WithContext(ctx).Delete(&ModelConfig{}, "id = ?", id).Error; err != nil {
+		return apperr.Wrap(err, "delete model config")
+	}
+	return nil
+}
+
+// Test checks credentials by asking the gateway for a one-token completion.
+// The gateway dependency is injected as a function to avoid a package cycle.
+func (s *Service) Test(ctx context.Context, workspaceID, id string, ping func(ctx context.Context, r *Resolved) error) (bool, int64, string, error) {
+	if _, err := s.GetConfig(ctx, id); err != nil {
+		return false, 0, "", err
+	}
+	resolved, err := s.Resolve(ctx, workspaceID, id)
+	if err != nil {
+		return false, 0, "", err
+	}
+	start := time.Now()
+	if resolved.Protocol != "mock" && resolved.APIKey == "" {
+		return false, 0, "尚未配置 API Key", nil
+	}
+	if err := ping(ctx, resolved); err != nil {
+		return false, time.Since(start).Milliseconds(), err.Error(), nil
+	}
+	return true, time.Since(start).Milliseconds(), "连接成功", nil
+}
+
+// ensureModel 取模型，不存在则登记到 ai_model。
+//
+// 严格拒绝会让「OpenAI 兼容」类供应商无法接入未声明的模型（Ollama、Qwen 等），
+// 而默默忽略又会产出 ModelID 为空、capabilities 全 false 的脏配置。折中做法是
+// 自动登记：capabilities 保守地只声明 streaming。
+func (s *Service) ensureModel(ctx context.Context, providerID, code, displayName string) (*Model, error) {
+	var model Model
+	err := s.db.WithContext(ctx).
+		Where("provider_id = ? AND model_code = ?", providerID, code).
+		First(&model).Error
+	if err == nil {
+		return &model, nil
+	}
+	if err != gorm.ErrRecordNotFound {
+		return nil, apperr.Wrap(err, "load model")
+	}
+
+	model = Model{
+		ID:            uuid.NewString(),
+		ProviderID:    providerID,
+		ModelCode:     code,
+		DisplayName:   firstNonEmpty(displayName, code),
+		ContextWindow: 32768,
+		Capabilities:  "streaming",
+	}
+	if err := s.db.WithContext(ctx).Create(&model).Error; err != nil {
+		return nil, apperr.Wrap(err, "register model")
+	}
+	return &model, nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}

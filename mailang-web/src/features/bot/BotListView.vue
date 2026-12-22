@@ -1,0 +1,186 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { Bot as BotIcon, MessageSquare, Pencil, Plus, Search, Settings2, Trash2 } from 'lucide-vue-next'
+
+import PageHeader from '@/components/layout/PageHeader.vue'
+import Avatar from '@/components/ui/Avatar.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import { deleteBot, listBots } from './api'
+import { createConversation } from '@/features/chat/api'
+import type { Bot } from '@/lib/types'
+import { useAppStore } from '@/stores/app'
+import { useToast } from '@/lib/toast'
+import { relativeTime } from '@/lib/utils'
+
+const router = useRouter()
+const app = useAppStore()
+const toast = useToast()
+
+const bots = ref<Bot[]>([])
+const loading = ref(true)
+const query = ref('')
+const deleting = ref<Bot | null>(null)
+const opening = ref<string | null>(null)
+
+const filtered = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  if (!q) return bots.value
+  return bots.value.filter(
+    (b) =>
+      b.name.toLowerCase().includes(q) ||
+      b.description.toLowerCase().includes(q) ||
+      b.tags.some((t) => t.toLowerCase().includes(q)),
+  )
+})
+
+async function load() {
+  loading.value = true
+  try {
+    bots.value = await listBots()
+  } catch (err) {
+    toast.error((err as Error).message)
+  } finally {
+    loading.value = false
+  }
+}
+
+async function startChat(bot: Bot) {
+  opening.value = bot.id
+  try {
+    const conv = await createConversation({ bot_id: bot.id })
+    app.bump()
+    router.push(`/chats/${conv.id}`)
+  } catch (err) {
+    toast.error((err as Error).message)
+  } finally {
+    opening.value = null
+  }
+}
+
+async function remove() {
+  if (!deleting.value) return
+  try {
+    await deleteBot(deleting.value.id)
+    toast.success('Bot 已删除')
+    deleting.value = null
+    await load()
+    app.bump()
+  } catch (err) {
+    toast.error((err as Error).message)
+  }
+}
+
+onMounted(() => void load())
+watch(() => app.revision, () => void load())
+</script>
+
+<template>
+  <div class="flex h-full min-h-0 flex-col">
+    <PageHeader title="Bot" :description="`共 ${bots.length} 个智能体，可分别绑定不同模型与提示词`">
+      <template #actions>
+        <div class="relative">
+          <Search :size="14" class="absolute left-2.5 top-1/2 -translate-y-1/2 text-dim2" />
+          <input v-model="query" class="ml-input h-9 w-[200px] pl-8" placeholder="搜索 Bot" type="search" />
+        </div>
+        <button type="button" class="ml-btn ml-btn-primary" @click="router.push('/bots/create')">
+          <Plus :size="14" />
+          新建 Bot
+        </button>
+      </template>
+    </PageHeader>
+
+    <div class="min-h-0 flex-1 overflow-y-auto">
+      <div class="mx-auto w-full max-w-[960px] px-8 py-7">
+        <div v-if="loading && !bots.length" class="grid gap-3 sm:grid-cols-2">
+          <div v-for="i in 4" :key="i" class="ml-skeleton h-[132px]" />
+        </div>
+
+        <EmptyState
+          v-else-if="!filtered.length"
+          :title="query ? '没有匹配的 Bot' : '还没有 Bot'"
+          :description="query ? '换个关键词试试，或者直接新建一个。' : '创建一个 Bot，绑定模型与角色设定，就能开始对话。'"
+        >
+          <template #icon><BotIcon :size="20" /></template>
+          <template #action>
+            <button type="button" class="ml-btn ml-btn-primary" @click="router.push('/bots/create')">
+              <Plus :size="14" />
+              新建 Bot
+            </button>
+          </template>
+        </EmptyState>
+
+        <div v-else class="grid gap-3 sm:grid-cols-2">
+          <article v-for="bot in filtered" :key="bot.id" class="ml-card ml-card-hover group flex flex-col p-4">
+            <div class="flex items-start gap-3">
+              <Avatar :avatar="bot.avatar" :name="bot.name" :size="38" />
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2">
+                  <h3 class="truncate text-[13.5px] font-semibold text-ink">{{ bot.name }}</h3>
+                  <span class="ml-chip">{{ bot.model_display_name || '默认模型' }}</span>
+                </div>
+                <p class="mt-0.5 line-clamp-2 text-[12px] leading-relaxed text-dim">
+                  {{ bot.description || '未填写简介' }}
+                </p>
+              </div>
+              <div class="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+                <button
+                  type="button"
+                  class="rounded-md p-1.5 text-dim2 transition hover:bg-hover hover:text-ink"
+                  title="编辑"
+                  @click="router.push(`/bots/${bot.id}`)"
+                >
+                  <Pencil :size="13" />
+                </button>
+                <button
+                  type="button"
+                  class="rounded-md p-1.5 text-dim2 transition hover:bg-hover hover:text-red-500"
+                  title="删除"
+                  @click="deleting = bot"
+                >
+                  <Trash2 :size="13" />
+                </button>
+              </div>
+            </div>
+
+            <div class="mt-3 flex flex-wrap items-center gap-1">
+              <span v-for="tag in bot.tags" :key="tag" class="ml-chip">{{ tag }}</span>
+            </div>
+
+            <div class="mt-3 flex items-center justify-between border-t border-line pt-2.5">
+              <span class="text-[11px] text-dim2">
+                {{ bot.conversation_count }} 个会话 · {{ relativeTime(bot.updated_at) }}
+              </span>
+              <div class="flex items-center gap-1">
+                <button type="button" class="ml-btn ml-btn-ghost ml-btn-sm text-dim" @click="router.push(`/bots/${bot.id}`)">
+                  <Settings2 :size="13" />
+                  配置
+                </button>
+                <button type="button" class="ml-btn ml-btn-sm" :disabled="opening === bot.id" @click="startChat(bot)">
+                  <MessageSquare :size="13" />
+                  对话
+                </button>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </div>
+
+    <Teleport to="body">
+      <div v-if="deleting" class="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div class="fixed inset-0 bg-black/30 backdrop-blur-[2px]" @click="deleting = null" />
+        <div class="relative z-10 w-full max-w-[400px] rounded-2xl border border-line bg-surface p-5 shadow-[var(--ml-shadow-lift)]">
+          <h3 class="text-[15px] font-semibold text-ink">删除 {{ deleting.name }}？</h3>
+          <p class="mt-1.5 text-[12.5px] leading-relaxed text-dim">
+            Bot 配置将被删除，历史会话会保留但无法再基于该 Bot 对话。
+          </p>
+          <div class="mt-5 flex justify-end gap-2">
+            <button type="button" class="ml-btn" @click="deleting = null">取消</button>
+            <button type="button" class="ml-btn ml-btn-danger" @click="remove">删除</button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+  </div>
+</template>

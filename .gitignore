@@ -1,0 +1,41 @@
+# deps / build
+node_modules/
+dist/
+dist-ssr/
+*.local
+build/
+mailang-server/mailang-server
+mailang-server/bin/
+mailang-server/tmp/
+
+# data
+mailang-server/data/
+*.db
+*.sqlite
+*.sqlite3
+
+# env
+.env
+.env.*
+!.env.example
+
+# logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# editor / os
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+
+# misc
+coverage/
+.playwright/
+screenshots/
+
+# build caches
+*.tsbuildinfo
+.dev-logs/

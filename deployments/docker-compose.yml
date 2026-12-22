@@ -1,0 +1,49 @@
+# 麦浪 AI Workspace · 一键部署
+# 用法：make up   （在仓库根目录）
+name: mailang
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: mailang
+      POSTGRES_PASSWORD: mailang
+      POSTGRES_DB: mailang
+      TZ: UTC
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U mailang -d mailang']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  mailang-server:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile.server
+    environment:
+      MAILANG_ENV: prod
+      MAILANG_HTTP_ADDR: ':8787'
+      MAILANG_DB_DRIVER: postgres
+      MAILANG_DB_DSN: 'host=postgres user=mailang password=mailang dbname=mailang port=5432 sslmode=disable TimeZone=UTC'
+      MAILANG_SECRET_KEY: '${MAILANG_SECRET_KEY:-please-change-this-secret-in-production}'
+      MAILANG_AUTH_TOKEN: '${MAILANG_AUTH_TOKEN:-}'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  mailang-web:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile.web
+    ports:
+      - '8080:80'
+    depends_on:
+      - mailang-server
+    restart: unless-stopped
+
+volumes:
+  pgdata:
