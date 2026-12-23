@@ -25,12 +25,12 @@ erDiagram
 | --- | --- | --- |
 | `sys_user` | `id, username, nickname, email, avatar, locale` | P0 单用户模式，字段已按多用户设计 |
 | `sys_workspace` | `id, name, description, owner_id` | 业务隔离单位 |
-| `sys_workspace_member` | `workspace_id, user_id, role` | 为团队版预留 |
-| `ai_provider` | `id, name, protocol, base_url` | `protocol ∈ {openai, anthropic, mock}` |
-| `ai_model` | `id, provider_id, model_code, display_name, context_window, capabilities` | `capabilities` 为 CSV：`streaming,vision,tool_calling,reasoning,embedding` |
-| `ai_model_config` | `id, workspace_id, provider_id, model_id, model_code, display_name, base_url, api_key_ciphertext, api_key_hint, temperature, max_tokens, is_default, enabled` | 凭证与参数；密钥为 AES-GCM 密文 |
-| `ai_bot` | `id, workspace_id, name, avatar, description, system_prompt, model_config_id, temperature, max_tokens, welcome_message, allow_tools, tags` | Bot = 交互入口，不负责模型调用 |
-| `ai_conversation` | `id, workspace_id, bot_id, user_id, title, pinned, last_message_preview, last_message_at` | 侧栏排序依赖 `pinned` + `last_message_at` |
+| `sys_workspace_member` | `workspace_id, user_id, role` | 创建空间时写入 owner；团队邀请仍属后续阶段 |
+| `ai_provider` | `id, name, protocol, base_url, builtin` | `protocol ∈ {openai, anthropic, gemini, mock}` |
+| `ai_model` | `id, provider_id, model_code, display_name, category, context_window, capabilities` | `category ∈ {chat, image, video}`；`capabilities` 为 CSV |
+| `ai_model_config` | `id, workspace_id, provider_id, model_id, model_code, display_name, category, base_url, api_key_ciphertext, api_key_hint, temperature, max_tokens, is_default, enabled` | 凭证与参数；默认按分类各自独立 |
+| `ai_bot` | `id, workspace_id, name, avatar, description, system_prompt, model_config_id, image_model_config_id, video_model_config_id, temperature, max_tokens, welcome_message, allow_tools, tags` | Bot 可分别绑定对话 / 图像 / 视频模型 |
+| `ai_conversation` | `id, workspace_id, bot_id, user_id, title, model_config_id, image_model_config_id, video_model_config_id, pinned, last_message_preview, last_message_at` | 会话可覆盖 Bot 的模型绑定 |
 | `ai_message` | `id, conversation_id, parent_id, role, status, model_name, prompt_tokens, completion_tokens, total_tokens, error` | **无 content 字段** |
 | `ai_message_part` | `id, message_id, part_type, content, metadata, sort_order` | `part_type ∈ {text, thinking, tool_call, tool_result, file, image, code}` |
 | `ai_skill` | `id, name, description, icon, category, enabled` | P1 执行引擎的元数据载体 |

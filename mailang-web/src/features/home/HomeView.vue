@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   ArrowUpRight,
@@ -16,11 +16,13 @@ import { listBots } from '@/features/bot/api'
 import { listConversations } from '@/features/chat/api'
 import { listConfigs } from '@/features/settings/api'
 import type { Bot, Conversation, ModelConfig } from '@/lib/types'
+import { useAppStore } from '@/stores/app'
 import { useSessionStore } from '@/stores/session'
 import { relativeTime } from '@/lib/utils'
 
 const router = useRouter()
 const session = useSessionStore()
+const app = useAppStore()
 
 const bots = ref<Bot[]>([])
 const conversations = ref<Conversation[]>([])
@@ -41,7 +43,8 @@ const stats = computed(() => [
   { label: '可用模型', value: configs.value.length, icon: Cpu, to: '/settings/models' },
 ])
 
-onMounted(async () => {
+async function load() {
+  loading.value = true
   try {
     const [botData, convData, configData] = await Promise.all([
       listBots(),
@@ -54,7 +57,10 @@ onMounted(async () => {
   } finally {
     loading.value = false
   }
-})
+}
+
+onMounted(() => void load())
+watch(() => app.revision, () => void load())
 </script>
 
 <template>
@@ -87,8 +93,8 @@ onMounted(async () => {
               <component :is="item.icon" :size="16" />
             </span>
             <span class="flex-1">
-              <span class="block text-[19px] font-semibold leading-6 text-ink">{{ item.value }}</span>
-              <span class="block text-[11.5px] text-dim2">{{ item.label }}</span>
+              <span class="block text-[length:calc(19px*var(--ml-font-scale))] font-semibold leading-[var(--ml-lh-title)] text-ink">{{ item.value }}</span>
+              <span class="block text-[length:calc(11.5px*var(--ml-font-scale))] text-dim2">{{ item.label }}</span>
             </span>
             <ArrowUpRight :size="14" class="text-dim2" />
           </button>
@@ -97,8 +103,8 @@ onMounted(async () => {
         <!-- my bots -->
         <section class="mt-8">
           <div class="mb-3 flex items-center justify-between">
-            <h2 class="text-[13px] font-semibold text-ink">我的 Bot</h2>
-            <button type="button" class="text-[12px] text-dim transition hover:text-ink" @click="router.push('/bots')">
+            <h2 class="text-[length:calc(13px*var(--ml-font-scale))] font-semibold text-ink">我的 Bot</h2>
+            <button type="button" class="text-[length:calc(12px*var(--ml-font-scale))] text-dim transition hover:text-ink" @click="router.push('/bots')">
               查看全部
             </button>
           </div>
@@ -108,7 +114,7 @@ onMounted(async () => {
           </div>
 
           <div v-else-if="!bots.length" class="rounded-xl border border-dashed border-line px-4 py-8 text-center">
-            <p class="text-[12.5px] text-dim">还没有 Bot，先创建一个吧。</p>
+            <p class="text-[length:calc(12.5px*var(--ml-font-scale))] text-dim">还没有 Bot，先创建一个吧。</p>
             <button type="button" class="ml-btn ml-btn-primary mt-3" @click="router.push('/bots/create')">
               <Plus :size="14" />
               新建 Bot
@@ -124,8 +130,8 @@ onMounted(async () => {
               @click="router.push(`/bots/${bot.id}`)"
             >
               <Avatar :avatar="bot.avatar" :name="bot.name" :size="34" />
-              <span class="mt-2.5 truncate text-[13px] font-semibold text-ink">{{ bot.name }}</span>
-              <span class="mt-0.5 line-clamp-2 text-[11.5px] leading-relaxed text-dim">
+              <span class="mt-2.5 truncate text-[length:calc(13px*var(--ml-font-scale))] font-semibold text-ink">{{ bot.name }}</span>
+              <span class="mt-0.5 line-clamp-2 text-[length:calc(11.5px*var(--ml-font-scale))] leading-[var(--ml-lh-relaxed)] text-dim">
                 {{ bot.description || '未填写简介' }}
               </span>
               <span class="mt-2 ml-chip">{{ bot.model_display_name || '默认模型' }}</span>
@@ -136,8 +142,8 @@ onMounted(async () => {
         <!-- recent -->
         <section class="mt-8">
           <div class="mb-3 flex items-center justify-between">
-            <h2 class="text-[13px] font-semibold text-ink">最近的会话</h2>
-            <button type="button" class="text-[12px] text-dim transition hover:text-ink" @click="router.push('/chats')">
+            <h2 class="text-[length:calc(13px*var(--ml-font-scale))] font-semibold text-ink">最近的会话</h2>
+            <button type="button" class="text-[length:calc(12px*var(--ml-font-scale))] text-dim transition hover:text-ink" @click="router.push('/chats')">
               查看全部
             </button>
           </div>
@@ -146,7 +152,7 @@ onMounted(async () => {
             <div v-for="i in 3" :key="i" class="ml-skeleton h-14" />
           </div>
 
-          <div v-else-if="!conversations.length" class="rounded-xl border border-dashed border-line px-4 py-8 text-center text-[12.5px] text-dim">
+          <div v-else-if="!conversations.length" class="rounded-xl border border-dashed border-line px-4 py-8 text-center text-[length:calc(12.5px*var(--ml-font-scale))] text-dim">
             还没有会话。选择一个 Bot 开始第一次对话。
           </div>
 
@@ -160,12 +166,12 @@ onMounted(async () => {
             >
               <Avatar :avatar="conv.bot_avatar" :name="conv.bot_name" :size="28" />
               <span class="min-w-0 flex-1">
-                <span class="block truncate text-[12.5px] font-medium text-ink">{{ conv.title }}</span>
-                <span class="block truncate text-[11px] text-dim">
+                <span class="block truncate text-[length:calc(12.5px*var(--ml-font-scale))] font-medium text-ink">{{ conv.title }}</span>
+                <span class="block truncate text-[length:calc(11px*var(--ml-font-scale))] text-dim">
                   {{ conv.last_message_preview || '暂无消息' }}
                 </span>
               </span>
-              <span class="shrink-0 text-[11px] text-dim2">
+              <span class="shrink-0 text-[length:calc(11px*var(--ml-font-scale))] text-dim2">
                 {{ relativeTime(conv.last_message_at || conv.created_at) }}
               </span>
             </button>
@@ -176,7 +182,7 @@ onMounted(async () => {
         <section class="mt-8 rounded-xl border border-line bg-sidebar p-4">
           <div class="flex items-start gap-2.5">
             <Sparkles :size="15" class="mt-0.5 shrink-0 text-accent" />
-            <div class="text-[12px] leading-relaxed text-dim">
+            <div class="text-[length:calc(12px*var(--ml-font-scale))] leading-[var(--ml-lh-relaxed)] text-dim">
               当前默认模型是「麦浪演示模型」，可在
               <button type="button" class="text-accent underline-offset-2 hover:underline" @click="router.push('/settings/models')">
                 设置 → 模型

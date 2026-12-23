@@ -23,6 +23,7 @@ import { useChat } from './composables/useChat'
 import { getBot } from '@/features/bot/api'
 import { listConfigs } from '@/features/settings/api'
 import type { Bot, Conversation, ModelConfig, TurnItem } from '@/lib/types'
+import { configsByCategory } from '@/lib/models'
 import { useAppStore } from '@/stores/app'
 import { useToast } from '@/lib/toast'
 
@@ -36,6 +37,12 @@ const conversation = ref<Conversation | null>(null)
 const bot = ref<Bot | null>(null)
 const configs = ref<ModelConfig[]>([])
 const selectedConfigId = ref('')
+const selectedImageConfigId = ref('')
+const selectedVideoConfigId = ref('')
+const modelsReady = ref(false)
+const chatConfigs = computed(() => configsByCategory(configs.value, 'chat'))
+const imageConfigs = computed(() => configsByCategory(configs.value, 'image'))
+const videoConfigs = computed(() => configsByCategory(configs.value, 'video'))
 const loading = ref(true)
 const loadError = ref<string | null>(null)
 
@@ -125,16 +132,21 @@ const suggestions = computed(() => {
 async function bootstrap() {
   loading.value = true
   loadError.value = null
+  modelsReady.value = false
   try {
     conversation.value = await getConversation(conversationId.value)
     const [botData, configData] = await Promise.all([getBot(conversation.value.bot_id), listConfigs()])
     bot.value = botData
     configs.value = configData
     selectedConfigId.value =
+      conversation.value.model_config_id ||
       botData.model_config_id ||
-      configData.find((c) => c.is_default)?.id ||
-      configData[0]?.id ||
+      configData.find((c) => (c.category === 'chat' || !c.category) && c.is_default)?.id ||
+      configData.find((c) => c.category === 'chat' || !c.category)?.id ||
       ''
+    selectedImageConfigId.value = conversation.value.image_model_config_id || botData.image_model_config_id || ''
+    selectedVideoConfigId.value = conversation.value.video_model_config_id || botData.video_model_config_id || ''
+    modelsReady.value = true
     await chat.load(conversationId.value)
     await scrollToBottom('auto')
     void nextTick(() => inputRef.value?.focus())
@@ -197,6 +209,23 @@ async function refreshConversation() {
     /* ignore */
   }
 }
+
+async function persistConversationModels() {
+  if (!modelsReady.value || !conversation.value) return
+  try {
+    conversation.value = await updateConversation(conversationId.value, {
+      model_config_id: selectedConfigId.value,
+      image_model_config_id: selectedImageConfigId.value,
+      video_model_config_id: selectedVideoConfigId.value,
+    })
+  } catch (err) {
+    toast.error((err as Error).message)
+  }
+}
+
+watch([selectedConfigId, selectedImageConfigId, selectedVideoConfigId], () => {
+  void persistConversationModels()
+})
 
 async function onSend(content: string) {
   await chat.send(conversationId.value, content, selectedConfigId.value || undefined)
@@ -264,6 +293,10 @@ onMounted(() => {
   document.addEventListener('click', closeMenu)
 })
 
+watch(conversationId, () => {
+  void bootstrap()
+})
+
 onBeforeUnmount(() => {
   document.removeEventListener('click', closeMenu)
   if (scrollFrame) window.cancelAnimationFrame(scrollFrame)
@@ -284,7 +317,7 @@ onBeforeUnmount(() => {
         <div v-if="renaming" class="flex items-center gap-1.5">
           <input
             v-model="titleDraft"
-            class="ml-input h-7 max-w-[320px] text-[13px]"
+            class="ml-input h-7 max-w-[320px] text-[length:calc(13px*var(--ml-font-scale))]"
             autofocus
             @keydown.enter="submitRename"
             @keydown.esc="renaming = false"
@@ -297,7 +330,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <div v-else class="flex min-w-0 items-center gap-1.5">
-          <h1 class="truncate text-[14px] font-semibold text-ink">
+          <h1 class="truncate text-[length:calc(14px*var(--ml-font-scale))] font-semibold text-ink">
             {{ conversation?.title || '对话' }}
           </h1>
           <button
@@ -315,7 +348,21 @@ onBeforeUnmount(() => {
         </p>
       </div>
 
-      <ModelSelector v-model="selectedConfigId" :configs="configs" :disabled="chat.streaming.value" />
+      <ModelSelector v-model="selectedConfigId" :configs="chatConfigs" :disabled="chat.streaming.value" label="模型" />
+      <ModelSelector
+        v-if="imageConfigs.length"
+        v-model="selectedImageConfigId"
+        :configs="imageConfigs"
+        :disabled="chat.streaming.value"
+        label="图像"
+      />
+      <ModelSelector
+        v-if="videoConfigs.length"
+        v-model="selectedVideoConfigId"
+        :configs="videoConfigs"
+        :disabled="chat.streaming.value"
+        label="视频"
+      />
       <button type="button" class="ml-btn ml-btn-sm text-dim" title="在同一 Bot 下新建会话" @click="newConversation">
         <MessageSquarePlus :size="14" />
         <span class="hidden sm:inline">新会话</span>
@@ -334,10 +381,10 @@ onBeforeUnmount(() => {
           class="absolute right-0 top-[calc(100%+6px)] z-30 w-[168px] overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-[var(--ml-shadow-lift)]"
           @click.stop
         >
-          <button type="button" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition hover:bg-hover" @click="startRename">
+          <button type="button" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[length:calc(12.5px*var(--ml-font-scale))] transition hover:bg-hover" @click="startRename">
             <Pencil :size="13" /> 重命名会话
           </button>
-          <button type="button" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-red-500 transition hover:bg-hover" @click="confirmDelete = true; menuOpen = false">
+          <button type="button" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[length:calc(12.5px*var(--ml-font-scale))] text-red-500 transition hover:bg-hover" @click="confirmDelete = true; menuOpen = false">
             <Trash2 :size="13" /> 删除会话
           </button>
         </div>
@@ -366,8 +413,8 @@ onBeforeUnmount(() => {
           <!-- empty state -->
           <div v-else-if="!chat.messages.value.length" class="flex flex-col items-center justify-center py-16 text-center">
             <Avatar :avatar="bot?.avatar" :name="bot?.name" :size="52" />
-            <h2 class="mt-4 text-[19px] font-semibold text-ink">{{ bot?.name || '麦浪 AI' }}</h2>
-            <p class="mt-1.5 max-w-[460px] text-[13px] leading-relaxed text-dim">
+            <h2 class="mt-4 text-[length:calc(19px*var(--ml-font-scale))] font-semibold text-ink">{{ bot?.name || '麦浪 AI' }}</h2>
+            <p class="mt-1.5 max-w-[460px] text-[length:calc(13px*var(--ml-font-scale))] leading-[var(--ml-lh-relaxed)] text-dim">
               {{ bot?.welcome_message || '有什么可以帮你的？直接开始对话吧。' }}
             </p>
             <div class="mt-6 grid w-full max-w-[520px] gap-2">
@@ -375,7 +422,7 @@ onBeforeUnmount(() => {
                 v-for="s in suggestions"
                 :key="s"
                 type="button"
-                class="rounded-xl border border-line bg-surface px-3.5 py-2.5 text-left text-[12.5px] text-dim transition hover:border-accent/40 hover:bg-hover hover:text-ink"
+                class="rounded-xl border border-line bg-surface px-3.5 py-2.5 text-left text-[length:calc(12.5px*var(--ml-font-scale))] text-dim transition hover:border-accent/40 hover:bg-hover hover:text-ink"
                 @click="useSuggestion(s)"
               >
                 {{ s }}
@@ -388,7 +435,7 @@ onBeforeUnmount(() => {
             <button
               v-if="chat.hasMore.value"
               type="button"
-              class="mx-auto block text-[12px] text-dim2 transition hover:text-ink"
+              class="mx-auto block text-[length:calc(12px*var(--ml-font-scale))] text-dim2 transition hover:text-ink"
               @click="chat.loadOlder(conversationId)"
             >
               加载更早的消息
@@ -433,8 +480,8 @@ onBeforeUnmount(() => {
       <div v-if="confirmDelete" class="fixed inset-0 z-50 flex items-center justify-center p-4">
         <div class="fixed inset-0 bg-black/30 backdrop-blur-[2px]" @click="confirmDelete = false" />
         <div class="relative z-10 w-full max-w-[400px] rounded-2xl border border-line bg-surface p-5 shadow-[var(--ml-shadow-lift)]">
-          <h3 class="text-[15px] font-semibold text-ink">删除这个会话？</h3>
-          <p class="mt-1.5 text-[12.5px] leading-relaxed text-dim">
+          <h3 class="text-[length:calc(15px*var(--ml-font-scale))] font-semibold text-ink">删除这个会话？</h3>
+          <p class="mt-1.5 text-[length:calc(12.5px*var(--ml-font-scale))] leading-[var(--ml-lh-relaxed)] text-dim">
             「{{ conversation?.title }}」及其全部消息将被永久删除，无法恢复。
           </p>
           <div class="mt-5 flex justify-end gap-2">

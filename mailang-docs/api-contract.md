@@ -31,6 +31,14 @@ Authorization: Bearer <MAILANG_AUTH_TOKEN>
 
 未设置时接口开放（本地开发/演示）。前端统一在 `lib/http.ts` 注入 token（来自 `localStorage.mailang_token`）。
 
+当前工作空间通过请求头选择：
+
+```
+X-Workspace-Id: <workspace uuid>
+```
+
+未携带时回落到最早创建的空间。`GET /bots`、`GET /conversations` 也可用查询参数 `workspace_id` 查看指定空间的资源；读写单个 Bot / 会话时必须属于当前空间，否则返回 404。
+
 ### 0.3 其它
 
 - 时间：RFC3339 UTC 字符串，如 `2026-12-22T09:30:00Z`
@@ -50,7 +58,7 @@ Authorization: Bearer <MAILANG_AUTH_TOKEN>
 
 ### GET /session
 
-启动时调用一次，返回当前用户与默认工作空间。
+启动时调用一次，返回当前用户与当前工作空间（由 `X-Workspace-Id` 决定）。
 
 ```json
 {
@@ -76,8 +84,10 @@ Authorization: Bearer <MAILANG_AUTH_TOKEN>
 | GET | `/me` | 当前用户 |
 | PATCH | `/me` | 修改 `nickname` / `avatar` / `locale` |
 | GET | `/workspaces` | 空间列表 |
-| POST | `/workspaces` | `{name, description}` |
-| GET | `/spaces/:id` | 空间详情（含统计） |
+| POST | `/workspaces` | `{name, description}`，创建者成为 owner，并写入演示模型配置 |
+| GET | `/workspaces/:id` 或 `/spaces/:id` | 空间详情（含统计与成员） |
+| PATCH | `/workspaces/:id` 或 `/spaces/:id` | `{name?, description?}` |
+| DELETE | `/workspaces/:id` 或 `/spaces/:id` | 删除空间及其 Bot、会话、消息、模型配置；至少保留一个空间 |
 
 ---
 
@@ -86,7 +96,7 @@ Authorization: Bearer <MAILANG_AUTH_TOKEN>
 ### Provider
 
 ```json
-{ "id": "uuid", "name": "DeepSeek", "protocol": "openai", "base_url": "https://api.deepseek.com/v1", "description": "深度求索" }
+{ "id": "uuid", "name": "DeepSeek", "protocol": "openai", "base_url": "https://api.deepseek.com/v1", "description": "深度求索", "builtin": true }
 ```
 
 `protocol` 取值：`openai` | `anthropic` | `gemini` | `mock`
@@ -97,10 +107,12 @@ Authorization: Bearer <MAILANG_AUTH_TOKEN>
 {
   "id": "uuid", "provider_id": "uuid", "provider_name": "DeepSeek",
   "model_code": "deepseek-chat", "display_name": "DeepSeek V3.2",
-  "context_window": 128000,
+  "context_window": 128000, "category": "chat",
   "capabilities": { "streaming": true, "vision": false, "tool_calling": true, "reasoning": false, "embedding": false }
 }
 ```
+
+`category` 取值：`chat`（界面称「模型」）| `image` | `video`
 
 ### ModelConfig（workspace 级，API Key 密文存储）
 
@@ -109,6 +121,7 @@ Authorization: Bearer <MAILANG_AUTH_TOKEN>
   "id": "uuid", "workspace_id": "uuid",
   "provider_id": "uuid", "provider_name": "OpenAI 兼容", "protocol": "openai",
   "model_id": "uuid", "model_code": "gpt-4o-mini", "display_name": "GPT-4o mini",
+  "category": "chat",
   "base_url": "https://api.openai.com/v1",
   "api_key_set": true, "api_key_hint": "sk-…9f2a",
   "temperature": 0.7, "max_tokens": 4096,
@@ -121,9 +134,12 @@ Authorization: Bearer <MAILANG_AUTH_TOKEN>
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/providers` | 供应商列表 |
-| GET | `/models?provider_id=` | 模型列表 |
+| POST | `/providers` | `{name, protocol, base_url, description}`，不可创建 mock |
+| PUT | `/providers/:id` | 更新供应商；内置供应商不可改 protocol |
+| DELETE | `/providers/:id` | 删除自定义供应商；仍有配置时拒绝 |
+| GET | `/models?provider_id=&category=` | 模型列表，可按分类过滤 |
 | GET | `/model-configs` | 当前空间模型配置 |
-| POST | `/model-configs` | `{provider_id, model_code, display_name, base_url, api_key, temperature, max_tokens, is_default, enabled}` |
+| POST | `/model-configs` | `{provider_id, model_code, display_name, category, base_url, api_key, temperature, max_tokens, is_default, enabled}` |
 | PUT | `/model-configs/:id` | 同上；`api_key` 缺省或空字符串表示保留原密钥 |
 | DELETE | `/model-configs/:id` | 删除配置 |
 | POST | `/model-configs/:id/test` | 测试连通性 → `{ok, latency_ms, message}` |
@@ -138,6 +154,8 @@ Authorization: Bearer <MAILANG_AUTH_TOKEN>
   "name": "技术分析专家", "avatar": "🧠", "description": "擅长代码审查与架构评估",
   "system_prompt": "你是一位资深软件架构师…",
   "model_config_id": "uuid", "model_display_name": "DeepSeek V3.2",
+  "image_model_config_id": "uuid", "image_model_display_name": "麦浪演示图像",
+  "video_model_config_id": "uuid", "video_model_display_name": "麦浪演示视频",
   "temperature": 0.7, "max_tokens": 4096,
   "welcome_message": "你好，我是技术分析专家，请把代码或方案发给我。",
   "allow_tools": false, "tags": ["研发", "架构"],
@@ -148,8 +166,8 @@ Authorization: Bearer <MAILANG_AUTH_TOKEN>
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/bots?q=&limit=&cursor=` | 列表，按 updated_at 倒序 |
-| POST | `/bots` | 创建（name 必填，model_config_id 缺省用默认配置） |
+| GET | `/bots?q=&limit=&cursor=&workspace_id=` | 列表，按 updated_at 倒序；默认当前空间 |
+| POST | `/bots` | 创建（name 必填；`model_config_id` 缺省用默认对话模型，可同时绑定图像/视频模型） |
 | GET | `/bots/:id` | 详情 |
 | PUT | `/bots/:id` | 全量更新 |
 | DELETE | `/bots/:id` | 删除（软删除，会话保留） |
@@ -176,6 +194,7 @@ Authorization: Bearer <MAILANG_AUTH_TOKEN>
   "id": "uuid", "workspace_id": "uuid",
   "bot_id": "uuid", "bot_name": "技术分析专家", "bot_avatar": "🧠",
   "user_id": "uuid", "title": "帮我评估这个架构",
+  "model_config_id": "uuid", "image_model_config_id": "uuid", "video_model_config_id": "uuid",
   "pinned": false, "message_count": 6,
   "last_message_preview": "整体上模块边界是清晰的…",
   "last_message_at": "2026-12-22T09:35:00Z",
@@ -186,9 +205,9 @@ Authorization: Bearer <MAILANG_AUTH_TOKEN>
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/conversations?bot_id=&q=&limit=&cursor=` | `{items, next_cursor}` |
-| POST | `/conversations` | `{bot_id, title?}`，title 缺省为「新对话」 |
+| POST | `/conversations` | `{bot_id, title?}`，title 缺省为「新对话」；模型绑定从 Bot 继承 |
 | GET | `/conversations/:id` | 详情 |
-| PATCH | `/conversations/:id` | `{title?, pinned?}` |
+| PATCH | `/conversations/:id` | `{title?, pinned?, model_config_id?, image_model_config_id?, video_model_config_id?}` |
 | DELETE | `/conversations/:id` | 删除（级联消息） |
 
 ---
@@ -234,7 +253,7 @@ SSE，`Accept: text/event-stream`。请求体：
 ```
 
 - `content`：`regenerate_message_id` 非空时可省略（服务端复用该 assistant 消息的上一条 user 消息）
-- `model_config_id`：临时切换模型；空则用 Bot 绑定的配置，再回落到空间默认配置
+- `model_config_id`：临时切换对话模型；空则用会话绑定、再 Bot 绑定、再空间默认「模型」分类配置。图像/视频配置不能用于对话流
 - 服务端立即返回 `200` + `text/event-stream`，随后推送事件
 
 **事件序列（固定顺序）**

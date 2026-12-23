@@ -31,6 +31,7 @@ def stream(conv_id, content, model_config_id=None):
         headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
     )
     text, events, status = "", {}, None
+    message_id = None
     current = ""
     with urllib.request.urlopen(req, timeout=120) as resp:
         for raw in resp:
@@ -47,13 +48,14 @@ def stream(conv_id, content, model_config_id=None):
                     text += d.get("text", "")
                 elif current == "message_complete":
                     status = d.get("status")
-    return text, events, status
+                    message_id = d.get("message_id")
+    return text, events, status, message_id
 
 
 print("== 1. SSE 流式完整性 ==")
 convs = call("GET", "/conversations?limit=1")["items"]
 conv = convs[0]
-text, events, status = stream(conv["id"], "冒烟测试：请给一段带代码块的回答")
+text, events, status, message_id = stream(conv["id"], "冒烟测试：请给一段带代码块的回答")
 print("events:", events)
 print("status:", status, "| chars:", len(text))
 assert status == "completed", status
@@ -61,8 +63,9 @@ assert events.get("content_delta", 0) > 50, events
 assert "```go" in text, "code fence missing -> deltas were lost"
 
 # 落库内容必须与流式收到的完全一致
-msgs = call("GET", f"/conversations/{conv['id']}/messages?limit=5")["items"]
-last = msgs[-1]
+msgs = call("GET", f"/conversations/{conv['id']}/messages?limit=20")["items"]
+# 按 message_complete 返回的 id 精确定位，而不是假设列表最后一条就是它
+last = next(m for m in msgs if m["id"] == message_id)
 stored = "".join(p["content"] for p in last["parts"] if p["part_type"] == "text")
 print("stored chars:", len(stored), "| equal:", stored == text)
 assert stored == text, "persisted text differs from streamed text"

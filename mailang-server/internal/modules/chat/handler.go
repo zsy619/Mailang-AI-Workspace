@@ -8,14 +8,29 @@ import (
 	"github.com/cloudwego/hertz/pkg/route"
 	"github.com/hertz-contrib/sse"
 
+	"github.com/mailang/mailang-server/internal/modules/workspace"
 	"github.com/mailang/mailang-server/pkg/response"
 )
 
 type Handler struct {
 	svc *Service
+	ws  *workspace.Service
 }
 
-func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
+func NewHandler(svc *Service, ws *workspace.Service) *Handler {
+	return &Handler{svc: svc, ws: ws}
+}
+
+func (h *Handler) withWorkspace(ctx context.Context, c *app.RequestContext) (context.Context, error) {
+	if h.ws == nil {
+		return ctx, nil
+	}
+	ws, err := workspace.Current(ctx, c, h.ws)
+	if err != nil {
+		return ctx, err
+	}
+	return WithWorkspaceID(ctx, ws.ID), nil
+}
 
 func (h *Handler) Register(g *route.RouterGroup) {
 	// The stream endpoint lives under conversations but is owned by chat: the
@@ -31,6 +46,11 @@ func (h *Handler) stream(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	convID := c.Param("id")
+	ctx, err := h.withWorkspace(ctx, c)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
 
 	// Validate before switching to SSE so real 4xx errors keep their JSON shape.
 	if err := h.svc.Check(ctx, convID, in); err != nil {
@@ -56,6 +76,11 @@ func (h *Handler) stream(ctx context.Context, c *app.RequestContext) {
 func (h *Handler) send(ctx context.Context, c *app.RequestContext) {
 	var in StreamInput
 	if !response.Bind(c, &in) {
+		return
+	}
+	ctx, err := h.withWorkspace(ctx, c)
+	if err != nil {
+		response.Error(c, err)
 		return
 	}
 	userMsg, assistantMsg, err := h.svc.NonStream(ctx, c.Param("id"), in)

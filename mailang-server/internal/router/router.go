@@ -4,6 +4,7 @@ package router
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -64,14 +65,14 @@ func New(deps Deps) *server.Hertz {
 	}
 
 	identity.NewHandler(identitySvc).Register(api)
-	workspace.NewHandler(wsSvc, identitySvc, botSvc, convSvc).Register(api)
+	workspace.NewHandler(wsSvc, identitySvc, botSvc, convSvc, modelSvc).Register(api)
 	models.NewHandler(modelSvc, wsSvc, func(ctx context.Context, r *models.Resolved) error {
 		return pingProvider(ctx, deps.Registry, r)
 	}).Register(api)
 	bot.NewHandler(botSvc, wsSvc, identitySvc).Register(api)
 	conversation.NewHandler(convSvc, wsSvc, identitySvc).Register(api)
 	skill.NewHandler(skillSvc).Register(api)
-	chat.NewHandler(chatSvc).Register(api)
+	chat.NewHandler(chatSvc, wsSvc).Register(api)
 
 	return h
 }
@@ -79,6 +80,9 @@ func New(deps Deps) *server.Hertz {
 // pingProvider is the connectivity test: one tiny completion through the same
 // gateway every chat run uses.
 func pingProvider(ctx context.Context, reg *gateway.Registry, r *models.Resolved) error {
+	if models.NormalizeCategory(r.Category) != models.CategoryChat {
+		return pingMediaProvider(ctx, r)
+	}
 	p, err := reg.Get(r.Protocol)
 	if err != nil {
 		return err
@@ -95,6 +99,42 @@ func pingProvider(ctx context.Context, reg *gateway.Registry, r *models.Resolved
 	return err
 }
 
+func pingMediaProvider(ctx context.Context, r *models.Resolved) error {
+	if r.Protocol == "mock" {
+		return nil
+	}
+	if strings.TrimSpace(r.APIKey) == "" {
+		return fmt.Errorf("尚未配置 API Key")
+	}
+	base := strings.TrimRight(r.BaseURL, "/")
+	if base == "" {
+		return fmt.Errorf("缺少 Base URL")
+	}
+	url := base + "/models"
+	if r.Protocol == "anthropic" && !strings.HasSuffix(base, "/v1") {
+		url = base + "/v1/models"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	if r.Protocol == "anthropic" {
+		req.Header.Set("x-api-key", r.APIKey)
+		req.Header.Set("anthropic-version", "2023-06-01")
+	} else {
+		req.Header.Set("Authorization", "Bearer "+r.APIKey)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("供应商返回 %d", resp.StatusCode)
+	}
+	return nil
+}
+
 func cors() app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
 		origin := string(c.GetHeader("Origin"))
@@ -105,7 +145,7 @@ func cors() app.HandlerFunc {
 		c.Response.Header.Set("Vary", "Origin")
 		c.Response.Header.Set("Access-Control-Allow-Credentials", "true")
 		c.Response.Header.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		c.Response.Header.Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept")
+		c.Response.Header.Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept, X-Workspace-Id")
 		c.Response.Header.Set("Access-Control-Max-Age", "86400")
 		if string(c.Method()) == http.MethodOptions {
 			c.AbortWithStatus(http.StatusNoContent)

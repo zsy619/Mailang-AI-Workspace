@@ -23,6 +23,9 @@ func NewHandler(svc *Service, ws *workspace.Service, ping func(ctx context.Conte
 
 func (h *Handler) Register(g *route.RouterGroup) {
 	g.GET("/providers", h.providers)
+	g.POST("/providers", h.createProvider)
+	g.PUT("/providers/:id", h.updateProvider)
+	g.DELETE("/providers/:id", h.deleteProvider)
 	g.GET("/models", h.models)
 	g.GET("/model-configs", h.listConfigs)
 	g.POST("/model-configs", h.createConfig)
@@ -31,8 +34,8 @@ func (h *Handler) Register(g *route.RouterGroup) {
 	g.POST("/model-configs/:id/test", h.testConfig)
 }
 
-func (h *Handler) workspaceID(ctx context.Context) (string, error) {
-	ws, err := h.ws.Default(ctx)
+func (h *Handler) workspaceID(ctx context.Context, c *app.RequestContext) (string, error) {
+	ws, err := workspace.Current(ctx, c, h.ws)
 	if err != nil {
 		return "", err
 	}
@@ -48,8 +51,42 @@ func (h *Handler) providers(ctx context.Context, c *app.RequestContext) {
 	response.OK(c, items)
 }
 
+func (h *Handler) createProvider(ctx context.Context, c *app.RequestContext) {
+	var in ProviderInput
+	if !response.Bind(c, &in) {
+		return
+	}
+	dto, err := h.svc.CreateProvider(ctx, in)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	response.Created(c, dto)
+}
+
+func (h *Handler) updateProvider(ctx context.Context, c *app.RequestContext) {
+	var in ProviderInput
+	if !response.Bind(c, &in) {
+		return
+	}
+	dto, err := h.svc.UpdateProvider(ctx, c.Param("id"), in)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	response.OK(c, dto)
+}
+
+func (h *Handler) deleteProvider(ctx context.Context, c *app.RequestContext) {
+	if err := h.svc.DeleteProvider(ctx, c.Param("id")); err != nil {
+		response.Error(c, err)
+		return
+	}
+	response.OK(c, map[string]any{"deleted": true})
+}
+
 func (h *Handler) models(ctx context.Context, c *app.RequestContext) {
-	items, err := h.svc.Models(ctx, c.Query("provider_id"))
+	items, err := h.svc.Models(ctx, c.Query("provider_id"), c.Query("category"))
 	if err != nil {
 		response.Error(c, err)
 		return
@@ -58,7 +95,7 @@ func (h *Handler) models(ctx context.Context, c *app.RequestContext) {
 }
 
 func (h *Handler) listConfigs(ctx context.Context, c *app.RequestContext) {
-	wsID, err := h.workspaceID(ctx)
+	wsID, err := h.workspaceID(ctx, c)
 	if err != nil {
 		response.Error(c, err)
 		return
@@ -76,7 +113,7 @@ func (h *Handler) createConfig(ctx context.Context, c *app.RequestContext) {
 	if !response.Bind(c, &in) {
 		return
 	}
-	wsID, err := h.workspaceID(ctx)
+	wsID, err := h.workspaceID(ctx, c)
 	if err != nil {
 		response.Error(c, err)
 		return
@@ -94,7 +131,7 @@ func (h *Handler) updateConfig(ctx context.Context, c *app.RequestContext) {
 	if !response.Bind(c, &in) {
 		return
 	}
-	wsID, err := h.workspaceID(ctx)
+	wsID, err := h.workspaceID(ctx, c)
 	if err != nil {
 		response.Error(c, err)
 		return
@@ -108,7 +145,7 @@ func (h *Handler) updateConfig(ctx context.Context, c *app.RequestContext) {
 }
 
 func (h *Handler) deleteConfig(ctx context.Context, c *app.RequestContext) {
-	wsID, err := h.workspaceID(ctx)
+	wsID, err := h.workspaceID(ctx, c)
 	if err != nil {
 		response.Error(c, err)
 		return
@@ -121,7 +158,7 @@ func (h *Handler) deleteConfig(ctx context.Context, c *app.RequestContext) {
 }
 
 func (h *Handler) testConfig(ctx context.Context, c *app.RequestContext) {
-	wsID, err := h.workspaceID(ctx)
+	wsID, err := h.workspaceID(ctx, c)
 	if err != nil {
 		response.Error(c, err)
 		return

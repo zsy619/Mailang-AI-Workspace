@@ -10,6 +10,7 @@ type Provider struct {
 	Protocol    string    `gorm:"type:varchar(32);not null"` // openai | anthropic | gemini | mock
 	BaseURL     string    `gorm:"type:varchar(255)"`
 	Description string    `gorm:"type:varchar(255)"`
+	Builtin     bool      `gorm:"default:false"`
 	CreatedAt   time.Time `gorm:"autoCreateTime"`
 	UpdatedAt   time.Time `gorm:"autoUpdateTime"`
 }
@@ -22,7 +23,8 @@ type Model struct {
 	ModelCode     string    `gorm:"type:varchar(128);not null"`
 	DisplayName   string    `gorm:"type:varchar(128)"`
 	ContextWindow int       `gorm:"default:32768"`
-	Capabilities  string    `gorm:"type:varchar(128)"` // csv: streaming,vision,tool_calling,reasoning,embedding
+	Category      string    `gorm:"type:varchar(16);index;default:chat"` // chat | image | video
+	Capabilities  string    `gorm:"type:varchar(128)"`                   // csv: streaming,vision,tool_calling,reasoning,embedding
 	CreatedAt     time.Time `gorm:"autoCreateTime"`
 	UpdatedAt     time.Time `gorm:"autoUpdateTime"`
 }
@@ -38,6 +40,7 @@ type ModelConfig struct {
 	ModelID          string    `gorm:"type:varchar(36);index"`
 	ModelCode        string    `gorm:"type:varchar(128)"`
 	DisplayName      string    `gorm:"type:varchar(128)"`
+	Category         string    `gorm:"type:varchar(16);index;default:chat"` // chat | image | video
 	BaseURL          string    `gorm:"type:varchar(255)"`
 	APIKeyCiphertext string    `gorm:"type:text"`
 	APIKeyHint       string    `gorm:"type:varchar(32)"`

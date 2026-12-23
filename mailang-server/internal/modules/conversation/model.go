@@ -14,6 +14,9 @@ type Conversation struct {
 	BotAvatar          string    `gorm:"type:varchar(255)"`
 	UserID             string    `gorm:"type:varchar(36);index"`
 	Title              string    `gorm:"type:varchar(255)"`
+	ModelConfigID      string    `gorm:"type:varchar(36);index"`
+	ImageModelConfigID string    `gorm:"type:varchar(36);index"`
+	VideoModelConfigID string    `gorm:"type:varchar(36);index"`
 	Pinned             bool      `gorm:"default:false"`
 	LastMessagePreview string    `gorm:"type:varchar(255)"`
 	LastMessageAt      time.Time `gorm:"index"`

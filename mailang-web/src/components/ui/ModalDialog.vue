@@ -56,8 +56,8 @@ onBeforeUnmount(() => {
           <header v-if="title || $slots.header" class="flex items-start justify-between gap-3 px-5 pt-5">
             <div>
               <slot name="header">
-                <h2 class="text-[16px] font-semibold text-ink">{{ title }}</h2>
-                <p v-if="description" class="mt-1 text-[12.5px] leading-relaxed text-dim">{{ description }}</p>
+                <h2 class="text-[length:calc(16px*var(--ml-font-scale))] font-semibold text-ink">{{ title }}</h2>
+                <p v-if="description" class="mt-1 text-[length:calc(12.5px*var(--ml-font-scale))] leading-[var(--ml-lh-relaxed)] text-dim">{{ description }}</p>
               </slot>
             </div>
             <button

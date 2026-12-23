@@ -26,7 +26,7 @@ const style = computed(() => ({
   height: `${props.size}px`,
   borderRadius: radius.value,
   background: isImage.value ? 'transparent' : avatarTint(props.name ?? props.avatar),
-  fontSize: `${Math.max(10, Math.round(props.size * 0.4))}px`,
+  fontSize: `calc(${Math.max(10, Math.round(props.size * 0.4))}px * var(--ml-font-scale))`,
   boxShadow: props.ring ? '0 0 0 2px var(--ml-surface)' : undefined,
 }))
 </script>

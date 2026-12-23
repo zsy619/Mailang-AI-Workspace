@@ -1,12 +1,24 @@
 import { http, qs } from '@/lib/http'
-import type { ModelConfig, ModelConfigInput, ModelInfo, Provider } from '@/lib/types'
+import type { ModelCategory, ModelConfig, ModelConfigInput, ModelInfo, Provider, ProviderInput } from '@/lib/types'
 
 export function listProviders(): Promise<Provider[]> {
   return http.get<Provider[]>('/providers')
 }
 
-export function listModels(providerId?: string): Promise<ModelInfo[]> {
-  return http.get<ModelInfo[]>(`/models${qs({ provider_id: providerId })}`)
+export function createProvider(input: ProviderInput): Promise<Provider> {
+  return http.post<Provider>('/providers', input)
+}
+
+export function updateProvider(id: string, input: ProviderInput): Promise<Provider> {
+  return http.put<Provider>(`/providers/${id}`, input)
+}
+
+export function deleteProvider(id: string): Promise<{ deleted: boolean }> {
+  return http.del<{ deleted: boolean }>(`/providers/${id}`)
+}
+
+export function listModels(providerId?: string, category?: ModelCategory): Promise<ModelInfo[]> {
+  return http.get<ModelInfo[]>(`/models${qs({ provider_id: providerId, category })}`)
 }
 
 export function listConfigs(): Promise<ModelConfig[]> {

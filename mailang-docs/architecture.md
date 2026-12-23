@@ -100,3 +100,16 @@ SSE 用 `fetch` + `ReadableStream` 手写解析（`lib/sse.ts`），因为契约
 - 可选鉴权：设置 `MAILANG_AUTH_TOKEN` 后，除 `/healthz` 外全部要求 Bearer。
 - 不信任模型输出：Markdown 渲染关闭 `html`，链接强制 `target="_blank" rel="noopener noreferrer"`。
 - P0 不执行任何模型生成的代码或命令；工具执行属于 P1/P2，必须在受限环境运行。
+
+## 7. 可用性与韧性约束（P0 批次新增）
+
+| 约束 | 实现 | 说明 |
+| --- | --- | --- |
+| 事件不丢失 | `gateway.emit(ctx, ch, ev)` | 阻塞发送；只有消费方离开（ctx 结束）才返回 false，生产者据此退出。禁止再写 `select { default: }` 式发送 |
+| 上游空闲超时 | `gateway/idle.go` `idleGuard` | 默认 90s 无新字节即关闭响应体并报「模型响应超时」；连接 10s、响应头 30s |
+| 上下文预算 | `chat.TokenBudget` + `chat.TrimHistory` | 取模型窗口的 60% 减去输出预留；从最新往回装，永远保留当前提问 |
+| 消息状态对账 | `database.ReconcileInterrupted` | 启动时把超过 2 分钟的 `streaming/pending` 置为 `failed`，避免僵尸消息污染 prompt |
+| Bot 生命周期 | `ai_bot.deleted_at` + 会话快照 | 删除 Bot 不动历史；会话 DTO 优先活体 Bot，其次创建时快照，最后占位「已删除的 Bot」 |
+| 进程退出 | `app.Run` 中的 signal → `Shutdown(20s)` | 滚动发布时等待在途 SSE 与落库，而不是硬切 |
+
+参数优先级：`max_tokens` 以模型配置为准（预算），`temperature` 以 Bot 为准（人格），Bot 为 0 时回落到配置值。

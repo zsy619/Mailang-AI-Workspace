@@ -9,6 +9,7 @@ import (
 
 	"github.com/mailang/mailang-server/internal/modules/identity"
 	"github.com/mailang/mailang-server/internal/modules/workspace"
+	"github.com/mailang/mailang-server/pkg/apperr"
 	"github.com/mailang/mailang-server/pkg/response"
 )
 
@@ -41,16 +42,31 @@ func (h *Handler) Register(g *route.RouterGroup) {
 	g.GET("/contacts", h.contacts)
 }
 
-func (h *Handler) workspaceID(ctx context.Context) (string, error) {
-	ws, err := h.ws.Default(ctx)
+func (h *Handler) workspaceID(ctx context.Context, c *app.RequestContext) (string, error) {
+	ws, err := workspace.Current(ctx, c, h.ws)
 	if err != nil {
 		return "", err
 	}
 	return ws.ID, nil
 }
 
+func (h *Handler) requireBot(ctx context.Context, c *app.RequestContext, id string) (DTO, error) {
+	wsID, err := h.workspaceID(ctx, c)
+	if err != nil {
+		return DTO{}, err
+	}
+	dto, err := h.svc.GetDTO(ctx, id)
+	if err != nil {
+		return DTO{}, err
+	}
+	if dto.WorkspaceID != wsID {
+		return DTO{}, apperr.NotFound("bot not found")
+	}
+	return dto, nil
+}
+
 func (h *Handler) list(ctx context.Context, c *app.RequestContext) {
-	wsID, err := h.workspaceID(ctx)
+	wsID, err := h.workspaceID(ctx, c)
 	if err != nil {
 		response.Error(c, err)
 		return
@@ -69,7 +85,7 @@ func (h *Handler) create(ctx context.Context, c *app.RequestContext) {
 	if !response.Bind(c, &in) {
 		return
 	}
-	wsID, err := h.workspaceID(ctx)
+	wsID, err := h.workspaceID(ctx, c)
 	if err != nil {
 		response.Error(c, err)
 		return
@@ -83,7 +99,7 @@ func (h *Handler) create(ctx context.Context, c *app.RequestContext) {
 }
 
 func (h *Handler) get(ctx context.Context, c *app.RequestContext) {
-	dto, err := h.svc.GetDTO(ctx, c.Param("id"))
+	dto, err := h.requireBot(ctx, c, c.Param("id"))
 	if err != nil {
 		response.Error(c, err)
 		return
@@ -96,6 +112,10 @@ func (h *Handler) update(ctx context.Context, c *app.RequestContext) {
 	if !response.Bind(c, &in) {
 		return
 	}
+	if _, err := h.requireBot(ctx, c, c.Param("id")); err != nil {
+		response.Error(c, err)
+		return
+	}
 	dto, err := h.svc.Update(ctx, c.Param("id"), in)
 	if err != nil {
 		response.Error(c, err)
@@ -105,6 +125,10 @@ func (h *Handler) update(ctx context.Context, c *app.RequestContext) {
 }
 
 func (h *Handler) delete(ctx context.Context, c *app.RequestContext) {
+	if _, err := h.requireBot(ctx, c, c.Param("id")); err != nil {
+		response.Error(c, err)
+		return
+	}
 	if err := h.svc.Delete(ctx, c.Param("id")); err != nil {
 		response.Error(c, err)
 		return
@@ -114,7 +138,7 @@ func (h *Handler) delete(ctx context.Context, c *app.RequestContext) {
 
 // contacts powers the sidebar 「联系人」 group: the workspace owner plus bots.
 func (h *Handler) contacts(ctx context.Context, c *app.RequestContext) {
-	wsID, err := h.workspaceID(ctx)
+	wsID, err := h.workspaceID(ctx, c)
 	if err != nil {
 		response.Error(c, err)
 		return

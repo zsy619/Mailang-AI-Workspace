@@ -60,7 +60,7 @@ defineExpose({
         ref="textarea"
         v-model="content"
         rows="1"
-        class="max-h-[200px] w-full resize-none border-none bg-transparent px-2.5 py-2 text-[length:var(--ml-fs-chat)] leading-relaxed text-ink outline-none placeholder:text-dim2"
+        class="max-h-[200px] w-full resize-none border-none bg-transparent px-2.5 py-2 text-[length:var(--ml-fs-chat)] leading-[var(--ml-lh-relaxed)] text-ink outline-none placeholder:text-dim2"
         :placeholder="placeholder"
         :disabled="disabled"
         @keydown="onKeydown"
@@ -83,7 +83,7 @@ defineExpose({
         <button
           v-else
           type="button"
-          class="flex h-8 items-center gap-1.5 rounded-lg border border-line px-2.5 text-[12px] text-ink transition hover:bg-hover"
+          class="flex h-8 items-center gap-1.5 rounded-lg border border-line px-2.5 text-[length:calc(12px*var(--ml-font-scale))] text-ink transition hover:bg-hover"
           title="停止生成"
           @click="emit('stop')"
         >

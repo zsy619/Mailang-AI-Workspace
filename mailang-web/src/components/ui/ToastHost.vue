@@ -13,12 +13,12 @@ const toast = useToast()
         <div
           v-for="item in toast.items"
           :key="item.id"
-          class="pointer-events-auto flex items-start gap-2.5 rounded-xl border border-line bg-surface px-3.5 py-3 text-[13px] shadow-[var(--ml-shadow-lift)]"
+          class="pointer-events-auto flex items-start gap-2.5 rounded-xl border border-line bg-surface px-3.5 py-3 text-[length:calc(13px*var(--ml-font-scale))] shadow-[var(--ml-shadow-lift)]"
         >
           <CheckCircle2 v-if="item.tone === 'success'" :size="16" class="mt-0.5 shrink-0 text-emerald-500" />
           <XCircle v-else-if="item.tone === 'error'" :size="16" class="mt-0.5 shrink-0 text-red-500" />
           <Info v-else :size="16" class="mt-0.5 shrink-0 text-accent" />
-          <span class="flex-1 leading-relaxed text-ink">{{ item.message }}</span>
+          <span class="flex-1 leading-[var(--ml-lh-relaxed)] text-ink">{{ item.message }}</span>
           <button
             class="shrink-0 rounded p-0.5 text-dim2 transition hover:bg-hover hover:text-ink"
             type="button"

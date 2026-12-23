@@ -14,35 +14,41 @@ import (
 )
 
 type DTO struct {
-	ID                string   `json:"id"`
-	WorkspaceID       string   `json:"workspace_id"`
-	Name              string   `json:"name"`
-	Avatar            string   `json:"avatar"`
-	Description       string   `json:"description"`
-	SystemPrompt      string   `json:"system_prompt"`
-	ModelConfigID     string   `json:"model_config_id"`
-	ModelDisplayName  string   `json:"model_display_name"`
-	Temperature       float64  `json:"temperature"`
-	MaxTokens         int      `json:"max_tokens"`
-	WelcomeMessage    string   `json:"welcome_message"`
-	AllowTools        bool     `json:"allow_tools"`
-	Tags              []string `json:"tags"`
-	ConversationCount int64    `json:"conversation_count"`
-	CreatedAt         string   `json:"created_at"`
-	UpdatedAt         string   `json:"updated_at"`
+	ID                    string   `json:"id"`
+	WorkspaceID           string   `json:"workspace_id"`
+	Name                  string   `json:"name"`
+	Avatar                string   `json:"avatar"`
+	Description           string   `json:"description"`
+	SystemPrompt          string   `json:"system_prompt"`
+	ModelConfigID         string   `json:"model_config_id"`
+	ModelDisplayName      string   `json:"model_display_name"`
+	ImageModelConfigID    string   `json:"image_model_config_id"`
+	ImageModelDisplayName string   `json:"image_model_display_name"`
+	VideoModelConfigID    string   `json:"video_model_config_id"`
+	VideoModelDisplayName string   `json:"video_model_display_name"`
+	Temperature           float64  `json:"temperature"`
+	MaxTokens             int      `json:"max_tokens"`
+	WelcomeMessage        string   `json:"welcome_message"`
+	AllowTools            bool     `json:"allow_tools"`
+	Tags                  []string `json:"tags"`
+	ConversationCount     int64    `json:"conversation_count"`
+	CreatedAt             string   `json:"created_at"`
+	UpdatedAt             string   `json:"updated_at"`
 }
 
 type Input struct {
-	Name           string   `json:"name" vd:"len($)>0"`
-	Avatar         string   `json:"avatar"`
-	Description    string   `json:"description"`
-	SystemPrompt   string   `json:"system_prompt"`
-	ModelConfigID  string   `json:"model_config_id"`
-	Temperature    *float64 `json:"temperature"`
-	MaxTokens      *int     `json:"max_tokens"`
-	WelcomeMessage string   `json:"welcome_message"`
-	AllowTools     *bool    `json:"allow_tools"`
-	Tags           []string `json:"tags"`
+	Name               string   `json:"name" vd:"len($)>0"`
+	Avatar             string   `json:"avatar"`
+	Description        string   `json:"description"`
+	SystemPrompt       string   `json:"system_prompt"`
+	ModelConfigID      string   `json:"model_config_id"`
+	ImageModelConfigID *string  `json:"image_model_config_id"`
+	VideoModelConfigID *string  `json:"video_model_config_id"`
+	Temperature        *float64 `json:"temperature"`
+	MaxTokens          *int     `json:"max_tokens"`
+	WelcomeMessage     string   `json:"welcome_message"`
+	AllowTools         *bool    `json:"allow_tools"`
+	Tags               []string `json:"tags"`
 }
 
 type Service struct {
@@ -86,6 +92,16 @@ func (s *Service) toDTO(ctx context.Context, b *Bot) DTO {
 			dto.ModelDisplayName = cfg.DisplayName
 		}
 	}
+	if b.ImageModelConfigID != "" {
+		if cfg, err := s.configs.GetConfig(ctx, b.ImageModelConfigID); err == nil {
+			dto.ImageModelDisplayName = cfg.DisplayName
+		}
+	}
+	if b.VideoModelConfigID != "" {
+		if cfg, err := s.configs.GetConfig(ctx, b.VideoModelConfigID); err == nil {
+			dto.VideoModelDisplayName = cfg.DisplayName
+		}
+	}
 	if s.convs != nil {
 		dto.ConversationCount, _ = s.convs.CountByBot(ctx, b.ID)
 	}
@@ -95,20 +111,22 @@ func (s *Service) toDTO(ctx context.Context, b *Bot) DTO {
 // baseDTO 只做纯字段映射，不触发任何查询，供批量路径复用。
 func baseDTO(b *Bot) DTO {
 	return DTO{
-		ID:             b.ID,
-		WorkspaceID:    b.WorkspaceID,
-		Name:           b.Name,
-		Avatar:         b.Avatar,
-		Description:    b.Description,
-		SystemPrompt:   b.SystemPrompt,
-		ModelConfigID:  b.ModelConfigID,
-		Temperature:    b.Temperature,
-		MaxTokens:      b.MaxTokens,
-		WelcomeMessage: b.WelcomeMessage,
-		AllowTools:     b.AllowTools,
-		Tags:           splitTags(b.Tags),
-		CreatedAt:      b.CreatedAt.UTC().Format(time.RFC3339),
-		UpdatedAt:      b.UpdatedAt.UTC().Format(time.RFC3339),
+		ID:                 b.ID,
+		WorkspaceID:        b.WorkspaceID,
+		Name:               b.Name,
+		Avatar:             b.Avatar,
+		Description:        b.Description,
+		SystemPrompt:       b.SystemPrompt,
+		ModelConfigID:      b.ModelConfigID,
+		ImageModelConfigID: b.ImageModelConfigID,
+		VideoModelConfigID: b.VideoModelConfigID,
+		Temperature:        b.Temperature,
+		MaxTokens:          b.MaxTokens,
+		WelcomeMessage:     b.WelcomeMessage,
+		AllowTools:         b.AllowTools,
+		Tags:               splitTags(b.Tags),
+		CreatedAt:          b.CreatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt:          b.UpdatedAt.UTC().Format(time.RFC3339),
 	}
 }
 
@@ -232,6 +250,9 @@ func (s *Service) Create(ctx context.Context, workspaceID string, in Input) (DTO
 			b.ModelConfigID = cfg.ID
 		}
 	}
+	if err := s.bindModels(ctx, workspaceID, b, in); err != nil {
+		return DTO{}, err
+	}
 	if err := s.db.WithContext(ctx).Create(b).Error; err != nil {
 		return DTO{}, apperr.Wrap(err, "create bot")
 	}
@@ -253,6 +274,9 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (DTO, error) 
 	b.SystemPrompt = in.SystemPrompt
 	if in.ModelConfigID != "" {
 		b.ModelConfigID = in.ModelConfigID
+	}
+	if err := s.bindModels(ctx, b.WorkspaceID, b, in); err != nil {
+		return DTO{}, err
 	}
 	if in.Temperature != nil {
 		b.Temperature = *in.Temperature
@@ -287,6 +311,42 @@ func (s *Service) CountByWorkspace(ctx context.Context, workspaceID string) (int
 	var n int64
 	err := s.db.WithContext(ctx).Model(&Bot{}).Where("workspace_id = ?", workspaceID).Count(&n).Error
 	return n, err
+}
+
+func (s *Service) bindModels(ctx context.Context, workspaceID string, b *Bot, in Input) error {
+	if s.configs == nil {
+		return nil
+	}
+	if b.ModelConfigID != "" {
+		if _, err := s.configs.RequireConfig(ctx, workspaceID, b.ModelConfigID, models.CategoryChat); err != nil {
+			return err
+		}
+	}
+	if in.ImageModelConfigID != nil {
+		b.ImageModelConfigID = strings.TrimSpace(*in.ImageModelConfigID)
+	} else if b.ImageModelConfigID == "" {
+		if cfg, err := s.configs.DefaultConfigByCategory(ctx, workspaceID, models.CategoryImage); err == nil {
+			b.ImageModelConfigID = cfg.ID
+		}
+	}
+	if b.ImageModelConfigID != "" {
+		if _, err := s.configs.RequireConfig(ctx, workspaceID, b.ImageModelConfigID, models.CategoryImage); err != nil {
+			return err
+		}
+	}
+	if in.VideoModelConfigID != nil {
+		b.VideoModelConfigID = strings.TrimSpace(*in.VideoModelConfigID)
+	} else if b.VideoModelConfigID == "" {
+		if cfg, err := s.configs.DefaultConfigByCategory(ctx, workspaceID, models.CategoryVideo); err == nil {
+			b.VideoModelConfigID = cfg.ID
+		}
+	}
+	if b.VideoModelConfigID != "" {
+		if _, err := s.configs.RequireConfig(ctx, workspaceID, b.VideoModelConfigID, models.CategoryVideo); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func defaultAvatar(avatar, name string) string {

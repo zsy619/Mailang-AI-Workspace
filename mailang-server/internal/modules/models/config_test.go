@@ -136,3 +136,39 @@ func TestDisplayNamesBatch(t *testing.T) {
 		t.Fatal("unknown id should be absent")
 	}
 }
+
+func TestDefaultConfigIsScopedByCategory(t *testing.T) {
+	svc, db := newModelService(t)
+	wsID := uuid.NewString()
+	p := &Provider{ID: uuid.NewString(), Name: "A", Protocol: "mock"}
+	chatModel := &Model{ID: uuid.NewString(), ProviderID: p.ID, ModelCode: "chat-1", DisplayName: "Chat", Category: CategoryChat}
+	imageModel := &Model{ID: uuid.NewString(), ProviderID: p.ID, ModelCode: "img-1", DisplayName: "Image", Category: CategoryImage}
+	for _, row := range []any{p, chatModel, imageModel} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("seed %T: %v", row, err)
+		}
+	}
+
+	chatCfg, err := svc.CreateConfig(context.Background(), wsID, ConfigInput{ProviderID: p.ID, ModelCode: "chat-1", Category: CategoryChat})
+	if err != nil {
+		t.Fatalf("create chat config: %v", err)
+	}
+	imageCfg, err := svc.CreateConfig(context.Background(), wsID, ConfigInput{ProviderID: p.ID, ModelCode: "img-1", Category: CategoryImage})
+	if err != nil {
+		t.Fatalf("create image config: %v", err)
+	}
+	if !chatCfg.IsDefault || !imageCfg.IsDefault {
+		t.Fatalf("first config of each category should become default: chat=%v image=%v", chatCfg.IsDefault, imageCfg.IsDefault)
+	}
+
+	defChat, err := svc.DefaultConfig(context.Background(), wsID)
+	if err != nil {
+		t.Fatalf("default chat: %v", err)
+	}
+	if defChat.ID != chatCfg.ID {
+		t.Fatalf("chat default resolved to %s, want %s", defChat.ID, chatCfg.ID)
+	}
+	if _, err := svc.RequireConfig(context.Background(), wsID, imageCfg.ID, CategoryChat); err == nil {
+		t.Fatal("image config must not pass chat category check")
+	}
+}

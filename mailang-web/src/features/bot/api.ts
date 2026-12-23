@@ -1,8 +1,10 @@
 import { http, qs } from '@/lib/http'
 import type { Bot, BotInput, Contact, ListResult } from '@/lib/types'
 
-export async function listBots(params: { q?: string; limit?: number } = {}): Promise<Bot[]> {
-  const data = await http.get<ListResult<Bot>>(`/bots${qs({ q: params.q, limit: params.limit })}`)
+export async function listBots(params: { q?: string; limit?: number; workspace_id?: string } = {}): Promise<Bot[]> {
+  const data = await http.get<ListResult<Bot>>(
+    `/bots${qs({ q: params.q, limit: params.limit, workspace_id: params.workspace_id })}`,
+  )
   return data.items ?? []
 }
 

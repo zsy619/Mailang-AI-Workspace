@@ -23,6 +23,8 @@ const form = ref<BotInput>({
   description: '',
   system_prompt: '',
   model_config_id: '',
+  image_model_config_id: '',
+  video_model_config_id: '',
   temperature: 0.7,
   max_tokens: 4096,
   welcome_message: '',
@@ -44,7 +46,16 @@ watch(
   () => configs.value.length,
   () => {
     if (!form.value.model_config_id) {
-      form.value.model_config_id = configs.value.find((c) => c.is_default)?.id ?? configs.value[0]?.id ?? ''
+      form.value.model_config_id =
+        configs.value.find((c) => (c.category === 'chat' || !c.category) && c.is_default)?.id ??
+        configs.value.find((c) => c.category === 'chat' || !c.category)?.id ??
+        ''
+    }
+    if (!form.value.image_model_config_id) {
+      form.value.image_model_config_id = configs.value.find((c) => c.category === 'image' && c.is_default)?.id ?? ''
+    }
+    if (!form.value.video_model_config_id) {
+      form.value.video_model_config_id = configs.value.find((c) => c.category === 'video' && c.is_default)?.id ?? ''
     }
   },
 )

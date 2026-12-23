@@ -9,6 +9,7 @@ import (
 
 	"github.com/mailang/mailang-server/internal/modules/identity"
 	"github.com/mailang/mailang-server/internal/modules/workspace"
+	"github.com/mailang/mailang-server/pkg/apperr"
 	"github.com/mailang/mailang-server/pkg/response"
 )
 
@@ -31,14 +32,37 @@ func (h *Handler) Register(g *route.RouterGroup) {
 	g.GET("/conversations/:id/messages", h.messages)
 }
 
+func (h *Handler) workspaceID(ctx context.Context, c *app.RequestContext) (string, error) {
+	ws, err := workspace.Current(ctx, c, h.ws)
+	if err != nil {
+		return "", err
+	}
+	return ws.ID, nil
+}
+
+func (h *Handler) requireConversation(ctx context.Context, c *app.RequestContext, id string) (DTO, error) {
+	wsID, err := h.workspaceID(ctx, c)
+	if err != nil {
+		return DTO{}, err
+	}
+	dto, err := h.svc.GetDTO(ctx, id)
+	if err != nil {
+		return DTO{}, err
+	}
+	if dto.WorkspaceID != wsID {
+		return DTO{}, apperr.NotFound("conversation not found")
+	}
+	return dto, nil
+}
+
 func (h *Handler) list(ctx context.Context, c *app.RequestContext) {
-	ws, err := h.ws.Default(ctx)
+	wsID, err := h.workspaceID(ctx, c)
 	if err != nil {
 		response.Error(c, err)
 		return
 	}
 	limit, _ := strconv.Atoi(c.Query("limit"))
-	items, err := h.svc.List(ctx, ws.ID, c.Query("bot_id"), c.Query("q"), limit)
+	items, err := h.svc.List(ctx, wsID, c.Query("bot_id"), c.Query("q"), limit)
 	if err != nil {
 		response.Error(c, err)
 		return
@@ -51,7 +75,7 @@ func (h *Handler) create(ctx context.Context, c *app.RequestContext) {
 	if !response.Bind(c, &in) {
 		return
 	}
-	ws, err := h.ws.Default(ctx)
+	wsID, err := h.workspaceID(ctx, c)
 	if err != nil {
 		response.Error(c, err)
 		return
@@ -61,7 +85,7 @@ func (h *Handler) create(ctx context.Context, c *app.RequestContext) {
 		response.Error(c, err)
 		return
 	}
-	dto, err := h.svc.Create(ctx, ws.ID, user.ID, in)
+	dto, err := h.svc.Create(ctx, wsID, user.ID, in)
 	if err != nil {
 		response.Error(c, err)
 		return
@@ -70,7 +94,7 @@ func (h *Handler) create(ctx context.Context, c *app.RequestContext) {
 }
 
 func (h *Handler) get(ctx context.Context, c *app.RequestContext) {
-	dto, err := h.svc.GetDTO(ctx, c.Param("id"))
+	dto, err := h.requireConversation(ctx, c, c.Param("id"))
 	if err != nil {
 		response.Error(c, err)
 		return
@@ -83,6 +107,10 @@ func (h *Handler) update(ctx context.Context, c *app.RequestContext) {
 	if !response.Bind(c, &in) {
 		return
 	}
+	if _, err := h.requireConversation(ctx, c, c.Param("id")); err != nil {
+		response.Error(c, err)
+		return
+	}
 	dto, err := h.svc.Update(ctx, c.Param("id"), in)
 	if err != nil {
 		response.Error(c, err)
@@ -92,6 +120,10 @@ func (h *Handler) update(ctx context.Context, c *app.RequestContext) {
 }
 
 func (h *Handler) delete(ctx context.Context, c *app.RequestContext) {
+	if _, err := h.requireConversation(ctx, c, c.Param("id")); err != nil {
+		response.Error(c, err)
+		return
+	}
 	if err := h.svc.Delete(ctx, c.Param("id")); err != nil {
 		response.Error(c, err)
 		return
@@ -100,6 +132,10 @@ func (h *Handler) delete(ctx context.Context, c *app.RequestContext) {
 }
 
 func (h *Handler) messages(ctx context.Context, c *app.RequestContext) {
+	if _, err := h.requireConversation(ctx, c, c.Param("id")); err != nil {
+		response.Error(c, err)
+		return
+	}
 	limit, _ := strconv.Atoi(c.Query("limit"))
 	items, hasMore, err := h.svc.Messages(ctx, c.Param("id"), c.Query("before"), limit)
 	if err != nil {

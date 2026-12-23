@@ -22,6 +22,9 @@ type DTO struct {
 	BotAvatar          string `json:"bot_avatar"`
 	UserID             string `json:"user_id"`
 	Title              string `json:"title"`
+	ModelConfigID      string `json:"model_config_id"`
+	ImageModelConfigID string `json:"image_model_config_id"`
+	VideoModelConfigID string `json:"video_model_config_id"`
 	Pinned             bool   `json:"pinned"`
 	MessageCount       int64  `json:"message_count"`
 	LastMessagePreview string `json:"last_message_preview"`
@@ -105,6 +108,9 @@ func baseConvDTO(c *Conversation) DTO {
 		BotAvatar:          c.BotAvatar,
 		UserID:             c.UserID,
 		Title:              c.Title,
+		ModelConfigID:      c.ModelConfigID,
+		ImageModelConfigID: c.ImageModelConfigID,
+		VideoModelConfigID: c.VideoModelConfigID,
 		Pinned:             c.Pinned,
 		LastMessagePreview: c.LastMessagePreview,
 		CreatedAt:          c.CreatedAt.UTC().Format(time.RFC3339),
@@ -253,6 +259,9 @@ func (s *Service) Create(ctx context.Context, workspaceID, userID string, in Cre
 	if err != nil {
 		return DTO{}, err
 	}
+	if botCfg.WorkspaceID != workspaceID {
+		return DTO{}, apperr.NotFound("bot not found")
+	}
 	title := strings.TrimSpace(in.Title)
 	if title == "" {
 		title = defaultTitle
@@ -265,6 +274,9 @@ func (s *Service) Create(ctx context.Context, workspaceID, userID string, in Cre
 		BotAvatar:          botCfg.Avatar,
 		UserID:             userID,
 		Title:              title,
+		ModelConfigID:      botCfg.ModelConfigID,
+		ImageModelConfigID: botCfg.ImageModelConfigID,
+		VideoModelConfigID: botCfg.VideoModelConfigID,
 		LastMessagePreview: "",
 	}
 	if err := s.db.WithContext(ctx).Create(c).Error; err != nil {
@@ -274,8 +286,11 @@ func (s *Service) Create(ctx context.Context, workspaceID, userID string, in Cre
 }
 
 type UpdateInput struct {
-	Title  *string `json:"title"`
-	Pinned *bool   `json:"pinned"`
+	Title              *string `json:"title"`
+	Pinned             *bool   `json:"pinned"`
+	ModelConfigID      *string `json:"model_config_id"`
+	ImageModelConfigID *string `json:"image_model_config_id"`
+	VideoModelConfigID *string `json:"video_model_config_id"`
 }
 
 func (s *Service) Update(ctx context.Context, id string, in UpdateInput) (DTO, error) {
@@ -288,6 +303,15 @@ func (s *Service) Update(ctx context.Context, id string, in UpdateInput) (DTO, e
 	}
 	if in.Pinned != nil {
 		c.Pinned = *in.Pinned
+	}
+	if in.ModelConfigID != nil {
+		c.ModelConfigID = strings.TrimSpace(*in.ModelConfigID)
+	}
+	if in.ImageModelConfigID != nil {
+		c.ImageModelConfigID = strings.TrimSpace(*in.ImageModelConfigID)
+	}
+	if in.VideoModelConfigID != nil {
+		c.VideoModelConfigID = strings.TrimSpace(*in.VideoModelConfigID)
 	}
 	if err := s.db.WithContext(ctx).Save(c).Error; err != nil {
 		return DTO{}, apperr.Wrap(err, "update conversation")

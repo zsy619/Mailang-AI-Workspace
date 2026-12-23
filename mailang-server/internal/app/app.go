@@ -32,6 +32,9 @@ func Run() error {
 	if err := database.Seed(db); err != nil {
 		return fmt.Errorf("seed: %w", err)
 	}
+	if err := database.EnsureCatalog(db); err != nil {
+		return fmt.Errorf("catalog: %w", err)
+	}
 
 	// Anything left mid-generation by a crash becomes failed, so it neither
 	// lingers as "生成中" nor pollutes the next prompt.

@@ -107,6 +107,9 @@ func (s *Service) Stream(parent context.Context, convID string, in StreamInput, 
 	if err != nil {
 		return err
 	}
+	if err := s.ensureConversationWorkspace(parent, conv.WorkspaceID); err != nil {
+		return err
+	}
 	if err := validateContent(in.Content, in.RegenerateMessageID != ""); err != nil {
 		return err
 	}
@@ -116,13 +119,17 @@ func (s *Service) Stream(parent context.Context, convID string, in StreamInput, 
 		return err
 	}
 
-	configID := in.ModelConfigID
-	if configID == "" {
-		configID = botCfg.ModelConfigID
-	}
+	configID := pickChatConfigID(in.ModelConfigID, conv.ModelConfigID, botCfg.ModelConfigID)
 	resolved, err := s.configs.Resolve(parent, conv.WorkspaceID, configID)
 	if err != nil {
 		return err
+	}
+	if models.NormalizeCategory(resolved.Category) != models.CategoryChat {
+		return apperr.BadRequest("对话只能使用「模型」分类的配置")
+	}
+	if resolved.ConfigID != "" && conv.ModelConfigID != resolved.ConfigID {
+		id := resolved.ConfigID
+		_, _ = s.convs.Update(parent, conv.ID, conversation.UpdateInput{ModelConfigID: &id})
 	}
 	provider, err := s.reg.Get(resolved.Protocol)
 	if err != nil {

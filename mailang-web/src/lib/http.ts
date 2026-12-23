@@ -2,6 +2,7 @@ import type { ApiEnvelope } from './types'
 
 export const API_BASE = import.meta.env.VITE_API_BASE ?? '/api/v1'
 const TOKEN_KEY = 'mailang_token'
+const WORKSPACE_KEY = 'mailang_workspace_id'
 
 export class ApiError extends Error {
   code: number
@@ -49,9 +50,30 @@ export function setToken(token: string) {
   }
 }
 
+export function getWorkspaceId(): string {
+  try {
+    return localStorage.getItem(WORKSPACE_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+export function setWorkspaceId(id: string) {
+  try {
+    if (id) localStorage.setItem(WORKSPACE_KEY, id)
+    else localStorage.removeItem(WORKSPACE_KEY)
+  } catch {
+    /* storage may be unavailable (private mode) */
+  }
+}
+
 export function authHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {}
   const token = getToken()
-  return token ? { Authorization: `Bearer ${token}` } : {}
+  if (token) headers.Authorization = `Bearer ${token}`
+  const workspaceId = getWorkspaceId()
+  if (workspaceId) headers['X-Workspace-Id'] = workspaceId
+  return headers
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {

@@ -37,7 +37,7 @@
 
 ## 3. 字体 / 动效
 
-字号分两套令牌（`src/styles/index.css`），互不影响：
+字号由全局缩放 `--ml-font-scale` 统一控制，覆盖全部页面。默认档位下的令牌：
 
 | 令牌 | 默认 | 用途 |
 | --- | --- | --- |
@@ -47,7 +47,24 @@
 | `--ml-fs-chat` | 15px | 对话正文、用户气泡、输入框 |
 | `--ml-fs-chat-meta` | 12px | 对话元信息（模型名、Token、提示语） |
 
-字号档位：`html[data-font-scale='sm'|'normal'|'lg']` 覆盖上述变量，入口在 **个人设置 → 外观 → 字号**。
+字号入口：**个人设置 → 外观 → 字号**，银行 App 式三档：
+
+| 档位 | 缩放 | 说明 |
+| --- | --- | --- |
+| 大 | 1 | 默认 |
+| 超大 | 1.2 | 更易阅读 |
+| 特大 | 1.4 | 最大字号 |
+
+行距入口：**个人设置 → 外观 → 行间距**，同样三档：
+
+| 档位 | 缩放 | 说明 |
+| --- | --- | --- |
+| 标准 | 1 | 默认 |
+| 宽松 | 1.4 | 更易阅读 |
+| 很宽 | 1.85 | 最大行距 |
+
+实现：`src/stores/app.ts` 写入 `--ml-font-scale` 与 `--ml-line-scale`，各页面字号、行高跟随；
+持久化键 `mailang_font_mode` / `mailang_line_mode`（旧键 `mailang_font_sizes` / `mailang_font_scale` 会自动迁移）。
 
 - 字体：`Inter, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`
 - 字号：正文 15px / 次级 13px / 标题 20–28px / 小标签 12px

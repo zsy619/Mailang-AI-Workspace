@@ -151,7 +151,7 @@ watch(() => app.revision, () => void load())
 
         <div v-else class="space-y-5">
           <section v-for="[day, items] in grouped" :key="day">
-            <h3 class="mb-2 px-1 text-[11px] font-semibold uppercase tracking-wide text-dim2">{{ day }}</h3>
+            <h3 class="mb-2 px-1 text-[length:calc(11px*var(--ml-font-scale))] font-semibold uppercase tracking-wide text-dim2">{{ day }}</h3>
             <div class="overflow-hidden rounded-xl border border-line bg-surface">
               <button
                 v-for="conv in items"
@@ -164,13 +164,13 @@ watch(() => app.revision, () => void load())
                 <span class="min-w-0 flex-1">
                   <span class="flex items-center gap-1.5">
                     <Pin v-if="conv.pinned" :size="11" class="shrink-0 text-accent" />
-                    <span class="truncate text-[13px] font-medium text-ink">{{ conv.title }}</span>
+                    <span class="truncate text-[length:calc(13px*var(--ml-font-scale))] font-medium text-ink">{{ conv.title }}</span>
                   </span>
-                  <span class="mt-0.5 block truncate text-[11.5px] text-dim">
+                  <span class="mt-0.5 block truncate text-[length:calc(11.5px*var(--ml-font-scale))] text-dim">
                     {{ conv.last_message_preview || '暂无消息' }}
                   </span>
                 </span>
-                <span class="hidden shrink-0 items-center gap-2 text-[11px] text-dim2 sm:flex">
+                <span class="hidden shrink-0 items-center gap-2 text-[length:calc(11px*var(--ml-font-scale))] text-dim2 sm:flex">
                   <span>{{ conv.bot_name }}</span>
                   <span>·</span>
                   <span>{{ conv.message_count }} 条</span>
@@ -202,7 +202,7 @@ watch(() => app.revision, () => void load())
     </div>
 
     <ModalDialog v-model="newOpen" title="新建对话" description="选择一个 Bot，为它开启一个全新的会话">
-      <div v-if="!bots.length" class="rounded-xl border border-dashed border-line px-4 py-6 text-center text-[12.5px] text-dim2">
+      <div v-if="!bots.length" class="rounded-xl border border-dashed border-line px-4 py-6 text-center text-[length:calc(12.5px*var(--ml-font-scale))] text-dim2">
         还没有可用的 Bot，请先创建一个。
       </div>
       <div v-else class="max-h-[360px] space-y-1.5 overflow-y-auto">
@@ -215,8 +215,8 @@ watch(() => app.revision, () => void load())
           <input v-model="selectedBotId" type="radio" :value="bot.id" class="accent-[var(--ml-accent)]" />
           <Avatar :avatar="bot.avatar" :name="bot.name" :size="30" />
           <span class="min-w-0 flex-1">
-            <span class="block truncate text-[13px] font-medium text-ink">{{ bot.name }}</span>
-            <span class="block truncate text-[11.5px] text-dim">{{ bot.description || '未填写简介' }}</span>
+            <span class="block truncate text-[length:calc(13px*var(--ml-font-scale))] font-medium text-ink">{{ bot.name }}</span>
+            <span class="block truncate text-[length:calc(11.5px*var(--ml-font-scale))] text-dim">{{ bot.description || '未填写简介' }}</span>
           </span>
           <span class="ml-chip">{{ bot.model_display_name || '默认模型' }}</span>
         </label>
@@ -233,8 +233,8 @@ watch(() => app.revision, () => void load())
       <div v-if="deleting" class="fixed inset-0 z-50 flex items-center justify-center p-4">
         <div class="fixed inset-0 bg-black/30 backdrop-blur-[2px]" @click="deleting = null" />
         <div class="relative z-10 w-full max-w-[400px] rounded-2xl border border-line bg-surface p-5 shadow-[var(--ml-shadow-lift)]">
-          <h3 class="text-[15px] font-semibold text-ink">删除这个会话？</h3>
-          <p class="mt-1.5 text-[12.5px] leading-relaxed text-dim">
+          <h3 class="text-[length:calc(15px*var(--ml-font-scale))] font-semibold text-ink">删除这个会话？</h3>
+          <p class="mt-1.5 text-[length:calc(12.5px*var(--ml-font-scale))] leading-[var(--ml-lh-relaxed)] text-dim">
             「{{ deleting.title }}」及其全部消息将被永久删除。
           </p>
           <div class="mt-5 flex justify-end gap-2">

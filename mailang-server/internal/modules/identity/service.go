@@ -59,6 +59,17 @@ func (s *Service) GetDTO(ctx context.Context) (UserDTO, error) {
 	return toDTO(u), nil
 }
 
+func (s *Service) GetByID(ctx context.Context, id string) (*User, error) {
+	var u User
+	if err := s.db.WithContext(ctx).First(&u, "id = ?", id).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil, apperr.NotFound("user not found")
+		}
+		return nil, apperr.Wrap(err, "load user")
+	}
+	return &u, nil
+}
+
 type UpdateUserInput struct {
 	Nickname *string `json:"nickname"`
 	Avatar   *string `json:"avatar"`

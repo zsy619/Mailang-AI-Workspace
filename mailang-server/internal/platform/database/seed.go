@@ -29,10 +29,15 @@ const (
 	DeepSeekReasonID = "00000000-0000-4000-8000-000000000105"
 	ClaudeSonnetID   = "00000000-0000-4000-8000-000000000106"
 	ClaudeHaikuID    = "00000000-0000-4000-8000-000000000107"
+	MockImageModelID = "00000000-0000-4000-8000-000000000108"
+	MockVideoModelID = "00000000-0000-4000-8000-000000000109"
+	DallE3ModelID    = "00000000-0000-4000-8000-000000000110"
 
-	DefaultConfigID = "00000000-0000-4000-8000-000000000201"
-	DefaultUserID   = "00000000-0000-4000-8000-000000005001"
-	DefaultWSID     = "00000000-0000-4000-8000-000000004001"
+	DefaultConfigID      = "00000000-0000-4000-8000-000000000201"
+	DefaultImageConfigID = "00000000-0000-4000-8000-000000000202"
+	DefaultVideoConfigID = "00000000-0000-4000-8000-000000000203"
+	DefaultUserID        = "00000000-0000-4000-8000-000000005001"
+	DefaultWSID          = "00000000-0000-4000-8000-000000004001"
 )
 
 // Seed writes demo data on first boot only. It must never overwrite user edits.
@@ -83,10 +88,10 @@ func Seed(db *gorm.DB) error {
 		}
 
 		providers := []modelmod.Provider{
-			{ID: MockProviderID, Name: "麦浪演示", Protocol: "mock", BaseURL: "", Description: "本地生成，无需 API Key，用于体验完整链路"},
-			{ID: OpenAIProviderID, Name: "OpenAI 兼容", Protocol: "openai", BaseURL: "https://api.openai.com/v1", Description: "同时适用于 DeepSeek、Moonshot、vLLM、Ollama 等兼容协议服务"},
-			{ID: DeepSeekProviderID, Name: "DeepSeek", Protocol: "openai", BaseURL: "https://api.deepseek.com/v1", Description: "深度求索，兼容 OpenAI 协议"},
-			{ID: AnthropicProviderID, Name: "Anthropic", Protocol: "anthropic", BaseURL: "https://api.anthropic.com", Description: "Claude 系列模型"},
+			{ID: MockProviderID, Name: "麦浪演示", Protocol: "mock", BaseURL: "", Description: "本地生成，无需 API Key，用于体验完整链路", Builtin: true},
+			{ID: OpenAIProviderID, Name: "OpenAI 兼容", Protocol: "openai", BaseURL: "https://api.openai.com/v1", Description: "同时适用于 DeepSeek、Moonshot、vLLM、Ollama 等兼容协议服务", Builtin: true},
+			{ID: DeepSeekProviderID, Name: "DeepSeek", Protocol: "openai", BaseURL: "https://api.deepseek.com/v1", Description: "深度求索，兼容 OpenAI 协议", Builtin: true},
+			{ID: AnthropicProviderID, Name: "Anthropic", Protocol: "anthropic", BaseURL: "https://api.anthropic.com", Description: "Claude 系列模型", Builtin: true},
 		}
 		for i := range providers {
 			providers[i].CreatedAt = now
@@ -97,13 +102,16 @@ func Seed(db *gorm.DB) error {
 		}
 
 		models := []modelmod.Model{
-			{ID: MockModelID, ProviderID: MockProviderID, ModelCode: "mailang-demo", DisplayName: "麦浪演示模型", ContextWindow: 32768, Capabilities: "streaming"},
-			{ID: GPT4oMiniModelID, ProviderID: OpenAIProviderID, ModelCode: "gpt-4o-mini", DisplayName: "GPT-4o mini", ContextWindow: 128000, Capabilities: "streaming,vision,tool_calling"},
-			{ID: GPT4oModelID, ProviderID: OpenAIProviderID, ModelCode: "gpt-4o", DisplayName: "GPT-4o", ContextWindow: 128000, Capabilities: "streaming,vision,tool_calling"},
-			{ID: DeepSeekChatID, ProviderID: DeepSeekProviderID, ModelCode: "deepseek-chat", DisplayName: "DeepSeek V3.2", ContextWindow: 128000, Capabilities: "streaming,tool_calling"},
-			{ID: DeepSeekReasonID, ProviderID: DeepSeekProviderID, ModelCode: "deepseek-reasoner", DisplayName: "DeepSeek R1", ContextWindow: 128000, Capabilities: "streaming,reasoning"},
-			{ID: ClaudeSonnetID, ProviderID: AnthropicProviderID, ModelCode: "claude-sonnet-4-5", DisplayName: "Claude Sonnet 4.5", ContextWindow: 200000, Capabilities: "streaming,vision,tool_calling,reasoning"},
-			{ID: ClaudeHaikuID, ProviderID: AnthropicProviderID, ModelCode: "claude-haiku-4-5", DisplayName: "Claude Haiku 4.5", ContextWindow: 200000, Capabilities: "streaming,vision"},
+			{ID: MockModelID, ProviderID: MockProviderID, ModelCode: "mailang-demo", DisplayName: "麦浪演示模型", ContextWindow: 32768, Category: modelmod.CategoryChat, Capabilities: "streaming"},
+			{ID: GPT4oMiniModelID, ProviderID: OpenAIProviderID, ModelCode: "gpt-4o-mini", DisplayName: "GPT-4o mini", ContextWindow: 128000, Category: modelmod.CategoryChat, Capabilities: "streaming,vision,tool_calling"},
+			{ID: GPT4oModelID, ProviderID: OpenAIProviderID, ModelCode: "gpt-4o", DisplayName: "GPT-4o", ContextWindow: 128000, Category: modelmod.CategoryChat, Capabilities: "streaming,vision,tool_calling"},
+			{ID: DeepSeekChatID, ProviderID: DeepSeekProviderID, ModelCode: "deepseek-chat", DisplayName: "DeepSeek V3.2", ContextWindow: 128000, Category: modelmod.CategoryChat, Capabilities: "streaming,tool_calling"},
+			{ID: DeepSeekReasonID, ProviderID: DeepSeekProviderID, ModelCode: "deepseek-reasoner", DisplayName: "DeepSeek R1", ContextWindow: 128000, Category: modelmod.CategoryChat, Capabilities: "streaming,reasoning"},
+			{ID: ClaudeSonnetID, ProviderID: AnthropicProviderID, ModelCode: "claude-sonnet-4-5", DisplayName: "Claude Sonnet 4.5", ContextWindow: 200000, Category: modelmod.CategoryChat, Capabilities: "streaming,vision,tool_calling,reasoning"},
+			{ID: ClaudeHaikuID, ProviderID: AnthropicProviderID, ModelCode: "claude-haiku-4-5", DisplayName: "Claude Haiku 4.5", ContextWindow: 200000, Category: modelmod.CategoryChat, Capabilities: "streaming,vision"},
+			{ID: MockImageModelID, ProviderID: MockProviderID, ModelCode: "mailang-demo-image", DisplayName: "麦浪演示图像", ContextWindow: 0, Category: modelmod.CategoryImage, Capabilities: ""},
+			{ID: MockVideoModelID, ProviderID: MockProviderID, ModelCode: "mailang-demo-video", DisplayName: "麦浪演示视频", ContextWindow: 0, Category: modelmod.CategoryVideo, Capabilities: ""},
+			{ID: DallE3ModelID, ProviderID: OpenAIProviderID, ModelCode: "dall-e-3", DisplayName: "DALL·E 3", ContextWindow: 0, Category: modelmod.CategoryImage, Capabilities: ""},
 		}
 		for i := range models {
 			models[i].CreatedAt = now
@@ -120,6 +128,7 @@ func Seed(db *gorm.DB) error {
 			ModelID:     MockModelID,
 			ModelCode:   "mailang-demo",
 			DisplayName: "麦浪演示模型",
+			Category:    modelmod.CategoryChat,
 			BaseURL:     "",
 			Temperature: 0.7,
 			MaxTokens:   4096,
@@ -131,46 +140,61 @@ func Seed(db *gorm.DB) error {
 		if err := tx.Create(cfg).Error; err != nil {
 			return err
 		}
+		mediaCfgs := []modelmod.ModelConfig{
+			{ID: DefaultImageConfigID, WorkspaceID: DefaultWSID, ProviderID: MockProviderID, ModelID: MockImageModelID, ModelCode: "mailang-demo-image", DisplayName: "麦浪演示图像", Category: modelmod.CategoryImage, IsDefault: true, Enabled: true, CreatedAt: now, UpdatedAt: now},
+			{ID: DefaultVideoConfigID, WorkspaceID: DefaultWSID, ProviderID: MockProviderID, ModelID: MockVideoModelID, ModelCode: "mailang-demo-video", DisplayName: "麦浪演示视频", Category: modelmod.CategoryVideo, IsDefault: true, Enabled: true, CreatedAt: now, UpdatedAt: now},
+		}
+		for i := range mediaCfgs {
+			if err := tx.Create(&mediaCfgs[i]).Error; err != nil {
+				return err
+			}
+		}
 
 		bots := []botmod.Bot{
 			{
-				ID:             "00000000-0000-4000-8000-000000003001",
-				WorkspaceID:    DefaultWSID,
-				Name:           "技术分析专家",
-				Avatar:         "🧠",
-				Description:    "代码审查、架构评估与技术方案选型",
-				SystemPrompt:   "你是一位有 15 年经验的资深软件架构师。回答时先给结论，再给依据；优先指出风险与取舍，避免空泛套话。涉及代码时给出可运行的示例。",
-				ModelConfigID:  DefaultConfigID,
-				Temperature:    0.4,
-				MaxTokens:      4096,
-				WelcomeMessage: "你好，我是技术分析专家。把代码、架构图或技术方案发给我，我会先给结论再讲原因。",
-				Tags:           "研发,架构",
+				ID:                 "00000000-0000-4000-8000-000000003001",
+				WorkspaceID:        DefaultWSID,
+				Name:               "技术分析专家",
+				Avatar:             "🧠",
+				Description:        "代码审查、架构评估与技术方案选型",
+				SystemPrompt:       "你是一位有 15 年经验的资深软件架构师。回答时先给结论，再给依据；优先指出风险与取舍，避免空泛套话。涉及代码时给出可运行的示例。",
+				ModelConfigID:      DefaultConfigID,
+				ImageModelConfigID: DefaultImageConfigID,
+				VideoModelConfigID: DefaultVideoConfigID,
+				Temperature:        0.4,
+				MaxTokens:          4096,
+				WelcomeMessage:     "你好，我是技术分析专家。把代码、架构图或技术方案发给我，我会先给结论再讲原因。",
+				Tags:               "研发,架构",
 			},
 			{
-				ID:             "00000000-0000-4000-8000-000000003002",
-				WorkspaceID:    DefaultWSID,
-				Name:           "产品策略顾问",
-				Avatar:         "🧭",
-				Description:    "需求拆解、竞品分析与增长策略",
-				SystemPrompt:   "你是一位 SaaS 产品策略顾问。擅长把模糊需求拆成可验证的假设，用结构化框架输出结论，并明确给出下一步最小验证动作。",
-				ModelConfigID:  DefaultConfigID,
-				Temperature:    0.7,
-				MaxTokens:      4096,
-				WelcomeMessage: "说说你的产品目标或遇到的瓶颈，我会帮你拆成可验证的假设。",
-				Tags:           "产品,策略",
+				ID:                 "00000000-0000-4000-8000-000000003002",
+				WorkspaceID:        DefaultWSID,
+				Name:               "产品策略顾问",
+				Avatar:             "🧭",
+				Description:        "需求拆解、竞品分析与增长策略",
+				SystemPrompt:       "你是一位 SaaS 产品策略顾问。擅长把模糊需求拆成可验证的假设，用结构化框架输出结论，并明确给出下一步最小验证动作。",
+				ModelConfigID:      DefaultConfigID,
+				ImageModelConfigID: DefaultImageConfigID,
+				VideoModelConfigID: DefaultVideoConfigID,
+				Temperature:        0.7,
+				MaxTokens:          4096,
+				WelcomeMessage:     "说说你的产品目标或遇到的瓶颈，我会帮你拆成可验证的假设。",
+				Tags:               "产品,策略",
 			},
 			{
-				ID:             "00000000-0000-4000-8000-000000003003",
-				WorkspaceID:    DefaultWSID,
-				Name:           "文案润色师",
-				Avatar:         "✍️",
-				Description:    "中文表达优化、语气统一与结构重写",
-				SystemPrompt:   "你是一位中文文案编辑。保留作者原意与事实，删除冗余表达，统一语气，输出可直接使用的版本，并简要说明修改理由。",
-				ModelConfigID:  DefaultConfigID,
-				Temperature:    0.8,
-				MaxTokens:      4096,
-				WelcomeMessage: "把需要润色的文案发给我，我会给出改写版本和修改说明。",
-				Tags:           "写作,品牌",
+				ID:                 "00000000-0000-4000-8000-000000003003",
+				WorkspaceID:        DefaultWSID,
+				Name:               "文案润色师",
+				Avatar:             "✍️",
+				Description:        "中文表达优化、语气统一与结构重写",
+				SystemPrompt:       "你是一位中文文案编辑。保留作者原意与事实，删除冗余表达，统一语气，输出可直接使用的版本，并简要说明修改理由。",
+				ModelConfigID:      DefaultConfigID,
+				ImageModelConfigID: DefaultImageConfigID,
+				VideoModelConfigID: DefaultVideoConfigID,
+				Temperature:        0.8,
+				MaxTokens:          4096,
+				WelcomeMessage:     "把需要润色的文案发给我，我会给出改写版本和修改说明。",
+				Tags:               "写作,品牌",
 			},
 		}
 		for i := range bots {

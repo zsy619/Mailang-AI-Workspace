@@ -19,9 +19,10 @@ import {
 import Avatar from '@/components/ui/Avatar.vue'
 import { useAppStore } from '@/stores/app'
 import { useSessionStore } from '@/stores/session'
-import type { Bot, Contact, Conversation } from '@/lib/types'
+import type { Bot, Contact, Conversation, Workspace } from '@/lib/types'
 import { listBots, listContacts } from '@/features/bot/api'
 import { listConversations } from '@/features/chat/api'
+import { listWorkspaces } from '@/features/space/api'
 import { groupByDay, relativeTime } from '@/lib/utils'
 
 const app = useAppStore()
@@ -34,8 +35,11 @@ const contacts = ref<Contact[]>([])
 const conversations = ref<Conversation[]>([])
 const recentQuery = ref('')
 const menuOpen = ref(false)
+const workspaceOpen = ref(false)
+const workspaces = ref<Workspace[]>([])
 const loadingRecent = ref(false)
 const menuRef = ref<HTMLElement | null>(null)
+const workspaceMenuRef = ref<HTMLElement | null>(null)
 
 const collapsed = computed(() => app.sidebarCollapsed)
 
@@ -71,14 +75,16 @@ function isActive(path: string): boolean {
 async function loadSidebar() {
   loadingRecent.value = true
   try {
-    const [botRes, contactRes, convRes] = await Promise.all([
+    const [botRes, contactRes, convRes, wsRes] = await Promise.all([
       listBots(),
       listContacts(),
       listConversations({ limit: 30 }),
+      listWorkspaces(),
     ])
     bots.value = botRes
     contacts.value = contactRes
     conversations.value = convRes
+    workspaces.value = wsRes
   } catch {
     /* sidebar stays usable even if one call fails */
   } finally {
@@ -91,9 +97,20 @@ async function startNewAnalysis(botId: string) {
   router.push({ name: 'bot-detail', params: { id: botId }, query: { new: '1' } })
 }
 
+async function switchWorkspace(id: string) {
+  workspaceOpen.value = false
+  if (id === session.workspace?.id) return
+  await session.switchWorkspace(id)
+  app.bump()
+  if (route.path.startsWith('/chats/') || route.path.startsWith('/bots/')) {
+    router.push('/home')
+  }
+}
+
 function onDocumentClick(event: MouseEvent) {
-  if (!menuRef.value) return
-  if (!menuRef.value.contains(event.target as Node)) menuOpen.value = false
+  const target = event.target as Node
+  if (menuRef.value && !menuRef.value.contains(target)) menuOpen.value = false
+  if (workspaceMenuRef.value && !workspaceMenuRef.value.contains(target)) workspaceOpen.value = false
 }
 
 onMounted(() => {
@@ -113,11 +130,11 @@ watch(() => route.fullPath, () => void loadSidebar())
     :style="{ width: collapsed ? '64px' : '248px' }"
   >
     <!-- brand -->
-    <div class="flex h-16 items-center gap-2.5 px-3.5">
+    <div class="flex min-h-16 items-center gap-2.5 px-3.5 py-2">
       <img src="/logo.svg" alt="麦浪" class="h-7 w-7 shrink-0" />
       <div v-if="!collapsed" class="min-w-0 flex-1">
-        <div class="truncate text-[length:var(--ml-fs-sidebar-title)] font-semibold leading-4 text-ink">麦浪 AI Workspace</div>
-        <div class="truncate text-[length:var(--ml-fs-sidebar-meta)] leading-4 text-dim2">多 Bot · 多模型</div>
+        <div class="truncate text-[length:var(--ml-fs-sidebar-title)] font-semibold leading-[var(--ml-lh-sidebar)] text-ink">麦浪 AI Workspace</div>
+        <div class="truncate text-[length:var(--ml-fs-sidebar-meta)] leading-[var(--ml-lh-sidebar)] text-dim2">多 Bot · 多模型</div>
       </div>
       <button
         type="button"
@@ -150,7 +167,7 @@ watch(() => route.fullPath, () => void loadSidebar())
           v-if="menuOpen && !collapsed"
           class="absolute left-3 right-3 top-[calc(100%+6px)] z-40 overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-[var(--ml-shadow-lift)]"
         >
-          <div class="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-dim2">选择 Bot 开始</div>
+          <div class="px-2.5 py-1.5 text-[length:calc(11px*var(--ml-font-scale))] font-semibold uppercase tracking-wide text-dim2">选择 Bot 开始</div>
           <button
             v-for="b in bots.slice(0, 5)"
             :key="b.id"
@@ -208,8 +225,8 @@ watch(() => route.fullPath, () => void loadSidebar())
             />
           </span>
           <span class="min-w-0 flex-1">
-            <span class="block truncate text-[length:var(--ml-fs-sidebar-title)] leading-4 text-ink">{{ contact.name }}</span>
-            <span class="block truncate text-[length:var(--ml-fs-sidebar-meta)] leading-4 text-dim2">{{ contact.subtitle }}</span>
+            <span class="block truncate text-[length:var(--ml-fs-sidebar-title)] leading-[var(--ml-lh-sidebar)] text-ink">{{ contact.name }}</span>
+            <span class="block truncate text-[length:var(--ml-fs-sidebar-meta)] leading-[var(--ml-lh-sidebar)] text-dim2">{{ contact.subtitle }}</span>
           </span>
         </button>
       </div>
@@ -217,7 +234,7 @@ watch(() => route.fullPath, () => void loadSidebar())
       <!-- recent -->
       <div class="ml-group-label flex items-center justify-between">
         <span>最近分析</span>
-        <span class="text-[10px] font-normal normal-case tracking-normal text-dim2">{{ conversations.length }}</span>
+        <span class="text-[length:calc(10px*var(--ml-font-scale))] font-normal normal-case tracking-normal text-dim2">{{ conversations.length }}</span>
       </div>
       <div class="relative mb-2">
         <Search :size="13" class="absolute left-2.5 top-1/2 -translate-y-1/2 text-dim2" />
@@ -233,7 +250,7 @@ watch(() => route.fullPath, () => void loadSidebar())
         <div v-for="i in 3" :key="i" class="ml-skeleton h-9" />
       </div>
 
-      <div v-else-if="!filteredConversations.length" class="px-2 py-3 text-[length:var(--ml-fs-sidebar-meta)] leading-relaxed text-dim2">
+      <div v-else-if="!filteredConversations.length" class="px-2 py-3 text-[length:var(--ml-fs-sidebar-meta)] leading-[var(--ml-lh-relaxed)] text-dim2">
         还没有会话。点击上方「新建分析」开始。
       </div>
 
@@ -250,8 +267,8 @@ watch(() => route.fullPath, () => void loadSidebar())
           >
             <Avatar :avatar="conv.bot_avatar" :name="conv.bot_name" :size="20" />
             <span class="min-w-0 flex-1">
-              <span class="block truncate text-[length:var(--ml-fs-sidebar-title)] leading-4 text-ink">{{ conv.title }}</span>
-              <span class="block truncate text-[length:var(--ml-fs-sidebar-meta)] leading-4 text-dim2">
+              <span class="block truncate text-[length:var(--ml-fs-sidebar-title)] leading-[var(--ml-lh-sidebar)] text-ink">{{ conv.title }}</span>
+              <span class="block truncate text-[length:var(--ml-fs-sidebar-meta)] leading-[var(--ml-lh-sidebar)] text-dim2">
                 {{ relativeTime(conv.last_message_at || conv.created_at) }}
               </span>
             </span>
@@ -287,30 +304,57 @@ watch(() => route.fullPath, () => void loadSidebar())
           <Avatar :avatar="session.user?.avatar" :name="session.displayName" :size="26" />
         </button>
       </div>
-      <div v-else class="flex items-center gap-2 rounded-[10px] px-1.5 py-1 transition hover:bg-hover">
-        <Avatar :avatar="session.user?.avatar" :name="session.displayName" :size="28" />
-        <div class="min-w-0 flex-1">
-          <div class="truncate text-[length:var(--ml-fs-sidebar-title)] font-medium leading-4 text-ink">{{ session.displayName }}</div>
-          <div class="truncate text-[length:var(--ml-fs-sidebar-meta)] leading-4 text-dim2">{{ session.workspace?.name ?? '我的空间' }}</div>
+      <div v-else ref="workspaceMenuRef" class="relative">
+        <div class="flex items-center gap-2 rounded-[10px] px-1.5 py-1 transition hover:bg-hover">
+          <Avatar :avatar="session.user?.avatar" :name="session.displayName" :size="28" />
+          <button type="button" class="min-w-0 flex-1 text-left" title="切换工作空间" @click.stop="workspaceOpen = !workspaceOpen">
+            <div class="truncate text-[length:var(--ml-fs-sidebar-title)] font-medium leading-[var(--ml-lh-sidebar)] text-ink">{{ session.displayName }}</div>
+            <div class="truncate text-[length:var(--ml-fs-sidebar-meta)] leading-[var(--ml-lh-sidebar)] text-dim2">{{ session.workspace?.name ?? '我的空间' }}</div>
+          </button>
+          <button
+            type="button"
+            class="rounded-md p-1.5 text-dim2 transition hover:bg-active hover:text-ink"
+            :title="app.theme === 'system' ? '主题：跟随系统' : app.theme === 'dark' ? '主题：深色' : '主题：浅色'"
+            @click="app.cycleTheme()"
+          >
+            <Moon v-if="app.theme === 'light'" :size="15" />
+            <Sun v-else-if="app.theme === 'dark'" :size="15" />
+            <Sparkles v-else :size="15" />
+          </button>
+          <button
+            type="button"
+            class="rounded-md p-1.5 text-dim2 transition hover:bg-active hover:text-ink"
+            title="设置"
+            @click="router.push('/settings/profile')"
+          >
+            <Settings :size="15" />
+          </button>
         </div>
-        <button
-          type="button"
-          class="rounded-md p-1.5 text-dim2 transition hover:bg-active hover:text-ink"
-          :title="app.theme === 'system' ? '主题：跟随系统' : app.theme === 'dark' ? '主题：深色' : '主题：浅色'"
-          @click="app.cycleTheme()"
-        >
-          <Moon v-if="app.theme === 'light'" :size="15" />
-          <Sun v-else-if="app.theme === 'dark'" :size="15" />
-          <Sparkles v-else :size="15" />
-        </button>
-        <button
-          type="button"
-          class="rounded-md p-1.5 text-dim2 transition hover:bg-active hover:text-ink"
-          title="设置"
-          @click="router.push('/settings/profile')"
-        >
-          <Settings :size="15" />
-        </button>
+        <Transition name="pop">
+          <div
+            v-if="workspaceOpen"
+            class="absolute bottom-[calc(100%+6px)] left-0 right-0 z-40 overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-[var(--ml-shadow-lift)]"
+          >
+            <div class="px-2.5 py-1.5 text-[length:calc(11px*var(--ml-font-scale))] font-semibold uppercase tracking-wide text-dim2">切换空间</div>
+            <button
+              v-for="ws in workspaces"
+              :key="ws.id"
+              type="button"
+              class="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left transition hover:bg-hover"
+              @click="switchWorkspace(ws.id)"
+            >
+              <span class="truncate text-[length:calc(12.5px*var(--ml-font-scale))] text-ink">{{ ws.name }}</span>
+              <span v-if="ws.id === session.workspace?.id" class="ml-chip ml-chip-accent">当前</span>
+            </button>
+            <button
+              type="button"
+              class="mt-0.5 flex w-full items-center rounded-lg px-2.5 py-2 text-left text-[length:calc(12.5px*var(--ml-font-scale))] text-dim transition hover:bg-hover hover:text-ink"
+              @click="workspaceOpen = false; router.push('/spaces')"
+            >
+              管理空间
+            </button>
+          </div>
+        </Transition>
       </div>
     </div>
   </aside>

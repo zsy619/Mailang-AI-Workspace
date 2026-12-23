@@ -2,10 +2,10 @@ import { http, qs } from '@/lib/http'
 import type { Conversation, ListResult, Message } from '@/lib/types'
 
 export async function listConversations(
-  params: { bot_id?: string; q?: string; limit?: number } = {},
+  params: { bot_id?: string; q?: string; limit?: number; workspace_id?: string } = {},
 ): Promise<Conversation[]> {
   const data = await http.get<ListResult<Conversation>>(
-    `/conversations${qs({ bot_id: params.bot_id, q: params.q, limit: params.limit })}`,
+    `/conversations${qs({ bot_id: params.bot_id, q: params.q, limit: params.limit, workspace_id: params.workspace_id })}`,
   )
   return data.items ?? []
 }
@@ -20,7 +20,7 @@ export function createConversation(input: { bot_id: string; title?: string }): P
 
 export function updateConversation(
   id: string,
-  input: { title?: string; pinned?: boolean },
+  input: { title?: string; pinned?: boolean; model_config_id?: string; image_model_config_id?: string; video_model_config_id?: string },
 ): Promise<Conversation> {
   return http.patch<Conversation>(`/conversations/${id}`, input)
 }

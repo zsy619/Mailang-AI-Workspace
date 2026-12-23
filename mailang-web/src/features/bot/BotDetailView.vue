@@ -56,6 +56,8 @@ async function bootstrap() {
       description: botData.description,
       system_prompt: botData.system_prompt,
       model_config_id: botData.model_config_id,
+      image_model_config_id: botData.image_model_config_id,
+      video_model_config_id: botData.video_model_config_id,
       temperature: botData.temperature,
       max_tokens: botData.max_tokens,
       welcome_message: botData.welcome_message,
@@ -165,10 +167,10 @@ onMounted(() => void bootstrap())
           <Avatar :avatar="bot?.avatar" :name="bot?.name" :size="42" />
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-2">
-              <span class="truncate text-[14px] font-semibold text-ink">{{ bot?.name }}</span>
+              <span class="truncate text-[length:calc(14px*var(--ml-font-scale))] font-semibold text-ink">{{ bot?.name }}</span>
               <span class="ml-chip ml-chip-accent">{{ bot?.model_display_name || '默认模型' }}</span>
             </div>
-            <div class="text-[11.5px] text-dim2">
+            <div class="text-[length:calc(11.5px*var(--ml-font-scale))] text-dim2">
               {{ bot?.conversation_count }} 个会话 · 更新于 {{ relativeTime(bot?.updated_at) }}
             </div>
           </div>
@@ -180,8 +182,8 @@ onMounted(() => void bootstrap())
         <BotForm v-model="form" :configs="configs" />
 
         <section class="mt-8 border-t border-line pt-6">
-          <h3 class="mb-3 text-[13px] font-semibold text-ink">最近会话</h3>
-          <div v-if="!conversations.length" class="rounded-xl border border-dashed border-line px-4 py-6 text-center text-[12.5px] text-dim2">
+          <h3 class="mb-3 text-[length:calc(13px*var(--ml-font-scale))] font-semibold text-ink">最近会话</h3>
+          <div v-if="!conversations.length" class="rounded-xl border border-dashed border-line px-4 py-6 text-center text-[length:calc(12.5px*var(--ml-font-scale))] text-dim2">
             还没有会话，点击右上角「开始对话」。
           </div>
           <div v-else class="divide-y divide-[var(--ml-border)] overflow-hidden rounded-xl border border-line">
@@ -194,10 +196,10 @@ onMounted(() => void bootstrap())
             >
               <Check :size="13" class="shrink-0 text-dim2" />
               <span class="min-w-0 flex-1">
-                <span class="block truncate text-[12.5px] text-ink">{{ conv.title }}</span>
-                <span class="block truncate text-[11px] text-dim2">{{ conv.last_message_preview || '暂无消息' }}</span>
+                <span class="block truncate text-[length:calc(12.5px*var(--ml-font-scale))] text-ink">{{ conv.title }}</span>
+                <span class="block truncate text-[length:calc(11px*var(--ml-font-scale))] text-dim2">{{ conv.last_message_preview || '暂无消息' }}</span>
               </span>
-              <span class="shrink-0 text-[11px] text-dim2">{{ relativeTime(conv.last_message_at || conv.created_at) }}</span>
+              <span class="shrink-0 text-[length:calc(11px*var(--ml-font-scale))] text-dim2">{{ relativeTime(conv.last_message_at || conv.created_at) }}</span>
             </button>
           </div>
         </section>
@@ -208,8 +210,8 @@ onMounted(() => void bootstrap())
       <div v-if="confirmDelete" class="fixed inset-0 z-50 flex items-center justify-center p-4">
         <div class="fixed inset-0 bg-black/30 backdrop-blur-[2px]" @click="confirmDelete = false" />
         <div class="relative z-10 w-full max-w-[400px] rounded-2xl border border-line bg-surface p-5 shadow-[var(--ml-shadow-lift)]">
-          <h3 class="text-[15px] font-semibold text-ink">删除 {{ bot?.name }}？</h3>
-          <p class="mt-1.5 text-[12.5px] leading-relaxed text-dim">
+          <h3 class="text-[length:calc(15px*var(--ml-font-scale))] font-semibold text-ink">删除 {{ bot?.name }}？</h3>
+          <p class="mt-1.5 text-[length:calc(12.5px*var(--ml-font-scale))] leading-[var(--ml-lh-relaxed)] text-dim">
             Bot 配置将被删除。历史会话会保留，但无法再基于该 Bot 发起新对话。
           </p>
           <div class="mt-5 flex justify-end gap-2">

@@ -116,10 +116,10 @@ watch(() => app.revision, () => void load())
               <Avatar :avatar="bot.avatar" :name="bot.name" :size="38" />
               <div class="min-w-0 flex-1">
                 <div class="flex items-center gap-2">
-                  <h3 class="truncate text-[13.5px] font-semibold text-ink">{{ bot.name }}</h3>
+                  <h3 class="truncate text-[length:calc(13.5px*var(--ml-font-scale))] font-semibold text-ink">{{ bot.name }}</h3>
                   <span class="ml-chip">{{ bot.model_display_name || '默认模型' }}</span>
                 </div>
-                <p class="mt-0.5 line-clamp-2 text-[12px] leading-relaxed text-dim">
+                <p class="mt-0.5 line-clamp-2 text-[length:calc(12px*var(--ml-font-scale))] leading-[var(--ml-lh-relaxed)] text-dim">
                   {{ bot.description || '未填写简介' }}
                 </p>
               </div>
@@ -148,7 +148,7 @@ watch(() => app.revision, () => void load())
             </div>
 
             <div class="mt-3 flex items-center justify-between border-t border-line pt-2.5">
-              <span class="text-[11px] text-dim2">
+              <span class="text-[length:calc(11px*var(--ml-font-scale))] text-dim2">
                 {{ bot.conversation_count }} 个会话 · {{ relativeTime(bot.updated_at) }}
               </span>
               <div class="flex items-center gap-1">
@@ -171,8 +171,8 @@ watch(() => app.revision, () => void load())
       <div v-if="deleting" class="fixed inset-0 z-50 flex items-center justify-center p-4">
         <div class="fixed inset-0 bg-black/30 backdrop-blur-[2px]" @click="deleting = null" />
         <div class="relative z-10 w-full max-w-[400px] rounded-2xl border border-line bg-surface p-5 shadow-[var(--ml-shadow-lift)]">
-          <h3 class="text-[15px] font-semibold text-ink">删除 {{ deleting.name }}？</h3>
-          <p class="mt-1.5 text-[12.5px] leading-relaxed text-dim">
+          <h3 class="text-[length:calc(15px*var(--ml-font-scale))] font-semibold text-ink">删除 {{ deleting.name }}？</h3>
+          <p class="mt-1.5 text-[length:calc(12.5px*var(--ml-font-scale))] leading-[var(--ml-lh-relaxed)] text-dim">
             Bot 配置将被删除，历史会话会保留但无法再基于该 Bot 对话。
           </p>
           <div class="mt-5 flex justify-end gap-2">

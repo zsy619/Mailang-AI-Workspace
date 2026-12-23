@@ -1,20 +1,34 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { Check, Layers, Loader2, Monitor, Moon, Save, Sun } from 'lucide-vue-next'
 
 import PageHeader from '@/components/layout/PageHeader.vue'
 import Avatar from '@/components/ui/Avatar.vue'
-import { useAppStore, type FontScale, type ThemeMode } from '@/stores/app'
+import { listWorkspaces } from '@/features/space/api'
+import type { Workspace } from '@/lib/types'
+import {
+  FONT_MODE_ORDER,
+  FONT_MODES,
+  LINE_MODE_ORDER,
+  LINE_MODES,
+  useAppStore,
+  type FontMode,
+  type LineMode,
+  type ThemeMode,
+} from '@/stores/app'
 import { useSessionStore } from '@/stores/session'
 import { useToast } from '@/lib/toast'
 
 const app = useAppStore()
 const session = useSessionStore()
 const toast = useToast()
+const router = useRouter()
 
 const nickname = ref('')
 const avatar = ref('')
 const saving = ref(false)
+const workspaces = ref<Workspace[]>([])
 
 const themes: { key: ThemeMode; label: string; icon: typeof Sun; hint: string }[] = [
   { key: 'light', label: '浅色', icon: Sun, hint: '始终使用亮色界面' },
@@ -22,18 +36,25 @@ const themes: { key: ThemeMode; label: string; icon: typeof Sun; hint: string }[
   { key: 'system', label: '跟随系统', icon: Monitor, hint: '随系统外观自动切换' },
 ]
 
-const fonts: { key: FontScale; label: string; hint: string; sample: string }[] = [
-  { key: 'sm', label: '紧凑', hint: '侧栏 12.5px · 对话 14px', sample: 'text-[13px]' },
-  { key: 'normal', label: '标准', hint: '侧栏 13px · 对话 15px', sample: 'text-[15px]' },
-  { key: 'lg', label: '宽松', hint: '侧栏 14px · 对话 16.5px', sample: 'text-[17px]' },
-]
 
 const workspace = computed(() => session.workspace)
 
-onMounted(() => {
+onMounted(async () => {
   nickname.value = session.user?.nickname ?? ''
   avatar.value = session.user?.avatar ?? ''
+  try {
+    workspaces.value = await listWorkspaces()
+  } catch {
+    workspaces.value = []
+  }
 })
+
+async function switchWorkspace(id: string) {
+  if (id === session.workspace?.id) return
+  await session.switchWorkspace(id)
+  app.bump()
+  toast.success('已切换工作空间')
+}
 
 async function save() {
   saving.value = true
@@ -64,7 +85,7 @@ async function save() {
       <div class="mx-auto w-full max-w-[720px] px-8 py-7 pb-16 space-y-7">
         <!-- profile -->
         <section class="ml-card p-5">
-          <h2 class="text-[13px] font-semibold text-ink">账号信息</h2>
+          <h2 class="text-[length:calc(13px*var(--ml-font-scale))] font-semibold text-ink">账号信息</h2>
           <div class="mt-4 flex items-start gap-4">
             <Avatar :avatar="avatar || session.user?.avatar" :name="nickname || session.displayName" :size="56" />
             <div class="min-w-0 flex-1 space-y-3.5">
@@ -93,8 +114,8 @@ async function save() {
 
         <!-- theme -->
         <section class="ml-card p-5">
-          <h2 class="text-[13px] font-semibold text-ink">外观</h2>
-          <p class="mt-1 text-[12px] text-dim">主题通过 CSS Variables 统一定义，切换即时生效。</p>
+          <h2 class="text-[length:calc(13px*var(--ml-font-scale))] font-semibold text-ink">外观</h2>
+          <p class="mt-1 text-[length:calc(12px*var(--ml-font-scale))] text-dim">主题通过 CSS Variables 统一定义，切换即时生效。</p>
           <div class="mt-4 grid gap-2.5 sm:grid-cols-3">
             <button
               v-for="item in themes"
@@ -108,63 +129,123 @@ async function save() {
                 <component :is="item.icon" :size="16" class="text-ink" />
                 <Check v-if="app.theme === item.key" :size="14" class="text-accent" />
               </div>
-              <div class="mt-2 text-[12.5px] font-medium text-ink">{{ item.label }}</div>
-              <div class="text-[11px] text-dim2">{{ item.hint }}</div>
+              <div class="mt-2 text-[length:calc(12.5px*var(--ml-font-scale))] font-medium text-ink">{{ item.label }}</div>
+              <div class="text-[length:calc(11px*var(--ml-font-scale))] text-dim2">{{ item.hint }}</div>
             </button>
           </div>
 
-          <!-- 字号：侧栏与对话框分别命中不同的 CSS 变量 -->
+          <!-- 字号 / 行距：银行 App 式三档，切换即时生效 -->
           <div class="mt-5 border-t border-line pt-4">
             <div class="flex items-center justify-between">
-              <h3 class="text-[12.5px] font-medium text-ink">字号</h3>
-              <span class="text-[11px] text-dim2">左侧面板与对话框分别生效</span>
-            </div>
-            <div class="mt-2.5 grid gap-2.5 sm:grid-cols-3">
+              <h3 class="text-[length:calc(12.5px*var(--ml-font-scale))] font-medium text-ink">字号</h3>
               <button
-                v-for="item in fonts"
-                :key="item.key"
                 type="button"
-                class="rounded-xl border p-3 text-left transition"
-                :class="app.fontScale === item.key ? 'border-accent bg-accent-soft' : 'border-line hover:bg-hover'"
-                @click="app.setFontScale(item.key)"
+                class="text-[length:calc(11px*var(--ml-font-scale))] text-dim2 transition hover:text-ink"
+                @click="app.resetFontSizes()"
               >
-                <div class="flex items-center justify-between">
-                  <span class="text-ink" :class="item.sample">Aa 对话</span>
-                  <Check v-if="app.fontScale === item.key" :size="14" class="text-accent" />
-                </div>
-                <div class="mt-2 text-[12.5px] font-medium text-ink">{{ item.label }}</div>
-                <div class="text-[11px] text-dim2">{{ item.hint }}</div>
+                恢复默认
               </button>
             </div>
+            <p class="mt-1 text-[length:calc(12px*var(--ml-font-scale))] text-dim">选择后立即应用到全部页面。</p>
+            <div class="mt-3.5 grid gap-2.5 sm:grid-cols-3" role="radiogroup" aria-label="字号">
+              <button
+                v-for="key in FONT_MODE_ORDER"
+                :key="key"
+                type="button"
+                role="radio"
+                class="rounded-xl border p-3 text-left transition"
+                :class="app.fontMode === key ? 'border-accent bg-accent-soft' : 'border-line hover:bg-hover'"
+                :aria-checked="app.fontMode === key"
+                @click="app.setFontMode(key as FontMode)"
+              >
+                <div class="flex items-center justify-between">
+                  <span
+                    class="font-semibold leading-none text-ink"
+                    :style="{ fontSize: `${FONT_MODES[key].chat}px` }"
+                  >
+                    A
+                  </span>
+                  <Check v-if="app.fontMode === key" :size="14" class="text-accent" />
+                </div>
+                <div class="mt-2 text-[length:calc(12.5px*var(--ml-font-scale))] font-medium text-ink">{{ FONT_MODES[key].label }}</div>
+                <div class="text-[length:calc(11px*var(--ml-font-scale))] text-dim2">{{ FONT_MODES[key].hint }}</div>
+              </button>
+            </div>
+          </div>
+
+          <div class="mt-5 border-t border-line pt-4">
+            <h3 class="text-[length:calc(12.5px*var(--ml-font-scale))] font-medium text-ink">行间距</h3>
+            <p class="mt-1 text-[length:calc(12px*var(--ml-font-scale))] text-dim">选择后立即应用到全部页面。</p>
+            <div class="mt-3.5 grid gap-2.5 sm:grid-cols-3" role="radiogroup" aria-label="行间距">
+              <button
+                v-for="key in LINE_MODE_ORDER"
+                :key="key"
+                type="button"
+                role="radio"
+                class="rounded-xl border p-3 text-left transition"
+                :class="app.lineMode === key ? 'border-accent bg-accent-soft' : 'border-line hover:bg-hover'"
+                :aria-checked="app.lineMode === key"
+                @click="app.setLineMode(key as LineMode)"
+              >
+                <div class="flex items-start justify-between gap-2">
+                  <span
+                    class="text-[length:calc(12px*var(--ml-font-scale))] text-ink"
+                    :style="{ lineHeight: String(1.35 * LINE_MODES[key].scale) }"
+                  >
+                    麦浪<br />阅读
+                  </span>
+                  <Check v-if="app.lineMode === key" :size="14" class="mt-0.5 shrink-0 text-accent" />
+                </div>
+                <div class="mt-2 text-[length:calc(12.5px*var(--ml-font-scale))] font-medium text-ink">{{ LINE_MODES[key].label }}</div>
+                <div class="text-[length:calc(11px*var(--ml-font-scale))] text-dim2">{{ LINE_MODES[key].hint }}</div>
+              </button>
+            </div>
+            <p
+              class="mt-3 rounded-xl bg-hover px-3 py-2.5 text-[length:calc(12.5px*var(--ml-font-scale))] text-ink"
+              :style="{ lineHeight: String(1.65 * LINE_MODES[app.lineMode].scale) }"
+            >
+              当前行距预览：选择「宽松」或「很宽」后，这段多行文字的行与行之间会明显拉开，对话正文也会一起变化。
+            </p>
           </div>
         </section>
 
         <!-- workspace -->
         <section class="ml-card p-5">
-          <h2 class="text-[13px] font-semibold text-ink">当前工作空间</h2>
-          <div class="mt-3 flex items-center gap-3 rounded-xl border border-line p-3">
-            <span class="flex h-9 w-9 items-center justify-center rounded-xl bg-hover text-dim">
-              <Layers :size="16" />
-            </span>
-            <div class="min-w-0 flex-1">
-              <div class="truncate text-[12.5px] font-medium text-ink">{{ workspace?.name ?? '我的空间' }}</div>
-              <div class="truncate text-[11px] text-dim2">
-                {{ workspace?.bot_count ?? 0 }} 个 Bot · {{ workspace?.conversation_count ?? 0 }} 个会话
-              </div>
-            </div>
-            <span class="ml-chip ml-chip-accent">所有者</span>
+          <h2 class="text-[length:calc(13px*var(--ml-font-scale))] font-semibold text-ink">当前工作空间</h2>
+          <div class="mt-3 space-y-2">
+            <button
+              v-for="item in workspaces"
+              :key="item.id"
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl border border-line p-3 text-left transition hover:bg-hover"
+              @click="switchWorkspace(item.id)"
+            >
+              <span class="flex h-9 w-9 items-center justify-center rounded-xl bg-hover text-dim">
+                <Layers :size="16" />
+              </span>
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-[length:calc(12.5px*var(--ml-font-scale))] font-medium text-ink">{{ item.name }}</span>
+                <span class="block truncate text-[length:calc(11px*var(--ml-font-scale))] text-dim2">
+                  {{ item.bot_count }} 个 Bot · {{ item.conversation_count }} 个会话
+                </span>
+              </span>
+              <span v-if="item.id === workspace?.id" class="ml-chip ml-chip-accent">当前</span>
+            </button>
           </div>
-          <p class="mt-3 text-[11.5px] leading-relaxed text-dim2">
-            所有 Bot、会话与模型配置都按 workspace 隔离，后续增加团队成员时无需改数据模型。
-          </p>
+          <div class="mt-3 flex items-center justify-between gap-3">
+            <p class="text-[length:calc(11.5px*var(--ml-font-scale))] leading-[var(--ml-lh-relaxed)] text-dim2">
+              Bot、会话与模型配置按当前空间隔离。切换后首页、侧栏和模型设置会一起更新。
+            </p>
+            <button type="button" class="ml-btn shrink-0" @click="router.push('/spaces')">管理空间</button>
+          </div>
         </section>
 
         <!-- about -->
         <section class="rounded-xl border border-line bg-sidebar p-4">
           <div class="flex items-center justify-between">
             <div>
-              <div class="text-[12.5px] font-semibold text-ink">麦浪 AI Workspace</div>
-              <div class="text-[11px] text-dim2">Mailang · One Workspace. Multiple AI Agents.</div>
+              <div class="text-[length:calc(12.5px*var(--ml-font-scale))] font-semibold text-ink">麦浪 AI Workspace</div>
+              <div class="text-[length:calc(11px*var(--ml-font-scale))] text-dim2">Mailang · One Workspace. Multiple AI Agents.</div>
             </div>
             <span class="ml-chip">v0.1.0 · P0</span>
           </div>

@@ -38,32 +38,27 @@
   --ml-shadow: 0 1px 2px rgba(16, 16, 20, 0.04);
   --ml-shadow-lift: 0 4px 16px rgba(16, 16, 20, 0.06);
 
-  /* 字号令牌：侧栏与对话框分别控制，个人设置里可整体缩放 */
-  --ml-fs-nav: 13px;
-  --ml-fs-sidebar-title: 13px;
-  --ml-fs-sidebar-meta: 11px;
-  --ml-fs-ui: 13px;
-  --ml-fs-chat: 15px;
-  --ml-fs-chat-meta: 12px;
+  /* 字号 / 行距令牌：个人设置三档通过 scale 缩放全部页面 */
+  --ml-font-scale: 1;
+  --ml-line-scale: 1;
+  --ml-fs-nav: calc(13px * var(--ml-font-scale));
+  --ml-fs-sidebar-title: calc(13px * var(--ml-font-scale));
+  --ml-fs-sidebar-meta: calc(11px * var(--ml-font-scale));
+  --ml-fs-ui: calc(13px * var(--ml-font-scale));
+  --ml-fs-chat: calc(15px * var(--ml-font-scale));
+  --ml-fs-chat-meta: calc(12px * var(--ml-font-scale));
+  --ml-lh-sidebar: calc(16px * var(--ml-font-scale) * var(--ml-line-scale));
+  --ml-lh-title: calc(24px * var(--ml-font-scale) * var(--ml-line-scale));
+  --ml-lh-chip: calc(18px * var(--ml-font-scale) * var(--ml-line-scale));
+  --ml-lh-body: calc(1.65 * var(--ml-line-scale));
+  --ml-lh-relaxed: calc(1.625 * var(--ml-line-scale));
+  --ml-lh-input: calc(1.7 * var(--ml-line-scale));
+  --ml-lh-chat: calc(1.75 * var(--ml-line-scale));
+  --ml-lh-heading: calc(1.35 * var(--ml-line-scale));
   color-scheme: light;
 }
 
-/* 字号档位（个人设置 → 外观） */
-html[data-font-scale='sm'] {
-  --ml-fs-nav: 12.5px;
-  --ml-fs-sidebar-title: 12.5px;
-  --ml-fs-sidebar-meta: 10.5px;
-  --ml-fs-chat: 14px;
-  --ml-fs-chat-meta: 11.5px;
-}
-
-html[data-font-scale='lg'] {
-  --ml-fs-nav: 14px;
-  --ml-fs-sidebar-title: 13.5px;
-  --ml-fs-sidebar-meta: 12px;
-  --ml-fs-chat: 16.5px;
-  --ml-fs-chat-meta: 12.5px;
-}
+/* 字号与行距由 src/stores/app.ts 写入 --ml-font-scale / --ml-line-scale */
 
 :root.dark {
   --ml-bg: #16161a;
@@ -89,13 +84,18 @@ body,
   height: 100%;
 }
 
+html,
+body {
+  line-height: var(--ml-lh-body);
+}
+
 body {
   margin: 0;
   background: var(--ml-bg);
   color: var(--ml-text);
   font-family: var(--font-sans);
-  font-size: 14px;
-  line-height: 1.65;
+  font-size: calc(14px * var(--ml-font-scale));
+  line-height: var(--ml-lh-body);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -141,7 +141,8 @@ body {
   border: 1px solid var(--ml-border);
   background: var(--ml-surface);
   color: var(--ml-text);
-  font-size: 13px;
+  font-size: calc(13px * var(--ml-font-scale));
+  line-height: var(--ml-lh-body);
   font-weight: 500;
   cursor: pointer;
   transition: background 160ms cubic-bezier(0.2, 0.8, 0.2, 1), border-color 160ms, opacity 160ms,
@@ -194,13 +195,13 @@ body {
 .ml-btn-sm {
   height: 28px;
   padding: 0 9px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ml-font-scale));
   border-radius: 8px;
 }
 .ml-btn-lg {
   height: 40px;
   padding: 0 16px;
-  font-size: 14px;
+  font-size: calc(14px * var(--ml-font-scale));
   border-radius: 10px;
 }
 
@@ -213,7 +214,8 @@ body {
   color: var(--ml-text);
   border-radius: 9px;
   padding: 8px 11px;
-  font-size: 13px;
+  font-size: calc(13px * var(--ml-font-scale));
+  line-height: var(--ml-lh-input);
   font-family: inherit;
   outline: none;
   transition: border-color 160ms, box-shadow 160ms;
@@ -230,18 +232,18 @@ body {
 }
 .ml-textarea {
   resize: vertical;
-  line-height: 1.7;
+  line-height: var(--ml-lh-input);
   min-height: 96px;
 }
 .ml-label {
   display: block;
-  font-size: 12px;
+  font-size: calc(12px * var(--ml-font-scale));
   color: var(--ml-text-secondary);
   margin-bottom: 6px;
   font-weight: 500;
 }
 .ml-hint {
-  font-size: 12px;
+  font-size: calc(12px * var(--ml-font-scale));
   color: var(--ml-text-tertiary);
   margin-top: 5px;
 }
@@ -303,8 +305,8 @@ body {
   border-radius: 999px;
   background: var(--ml-hover);
   color: var(--ml-text-secondary);
-  font-size: 11px;
-  line-height: 18px;
+  font-size: calc(11px * var(--ml-font-scale));
+  line-height: var(--ml-lh-chip);
   white-space: nowrap;
 }
 .ml-chip-accent {
@@ -316,7 +318,7 @@ body {
 
 .ml-prose {
   font-size: var(--ml-fs-chat);
-  line-height: 1.75;
+  line-height: var(--ml-lh-chat);
   color: var(--ml-text);
   overflow-wrap: anywhere;
 }
@@ -327,7 +329,7 @@ body {
   margin-bottom: 0;
 }
 .ml-prose p {
-  margin: 0.6em 0;
+  margin: calc(0.6em * var(--ml-line-scale)) 0;
 }
 .ml-prose h1,
 .ml-prose h2,
@@ -335,7 +337,7 @@ body {
 .ml-prose h4 {
   margin: 1.2em 0 0.5em;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: var(--ml-lh-heading);
 }
 .ml-prose h1 {
   font-size: 1.5em;
@@ -358,7 +360,7 @@ body {
   list-style: decimal;
 }
 .ml-prose li {
-  margin: 0.25em 0;
+  margin: calc(0.25em * var(--ml-line-scale)) 0;
 }
 .ml-prose li::marker {
   color: var(--ml-text-tertiary);
@@ -388,7 +390,7 @@ body {
   width: 100%;
   border-collapse: collapse;
   margin: 0.8em 0;
-  font-size: 13px;
+  font-size: calc(13px * var(--ml-font-scale));
   display: block;
   overflow-x: auto;
 }
@@ -426,7 +428,7 @@ body {
   gap: 8px;
   padding: 5px 10px;
   border-bottom: 1px solid var(--ml-border);
-  font-size: 11px;
+  font-size: calc(11px * var(--ml-font-scale));
   color: var(--ml-text-tertiary);
   text-transform: lowercase;
   letter-spacing: 0.03em;
@@ -435,7 +437,7 @@ body {
   border: none;
   background: transparent;
   color: var(--ml-text-tertiary);
-  font-size: 11px;
+  font-size: calc(11px * var(--ml-font-scale));
   cursor: pointer;
   padding: 2px 6px;
   border-radius: 5px;
@@ -448,8 +450,8 @@ body {
   margin: 0;
   padding: 12px 14px;
   overflow-x: auto;
-  font-size: 12.5px;
-  line-height: 1.65;
+  font-size: calc(12.5px * var(--ml-font-scale));
+  line-height: var(--ml-lh-body);
 }
 .ml-code-block pre code {
   background: none;

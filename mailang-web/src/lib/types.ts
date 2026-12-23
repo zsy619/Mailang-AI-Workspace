@@ -17,6 +17,14 @@ export interface User {
   created_at: string
 }
 
+export interface WorkspaceMember {
+  id: string
+  user_id: string
+  role: string
+  name: string
+  avatar: string
+}
+
 export interface Workspace {
   id: string
   name: string
@@ -24,13 +32,18 @@ export interface Workspace {
   owner_id: string
   bot_count: number
   conversation_count: number
+  member_count: number
+  members?: WorkspaceMember[]
   created_at: string
+  updated_at?: string
 }
 
 export interface SessionData {
   user: User
   workspace: Workspace
 }
+
+export type ModelCategory = 'chat' | 'image' | 'video'
 
 export interface Capabilities {
   streaming: boolean
@@ -46,6 +59,14 @@ export interface Provider {
   protocol: string
   base_url: string
   description: string
+  builtin: boolean
+}
+
+export interface ProviderInput {
+  name: string
+  protocol: string
+  base_url?: string
+  description?: string
 }
 
 export interface ModelInfo {
@@ -55,6 +76,7 @@ export interface ModelInfo {
   model_code: string
   display_name: string
   context_window: number
+  category: ModelCategory
   capabilities: Capabilities
 }
 
@@ -67,6 +89,7 @@ export interface ModelConfig {
   model_id: string
   model_code: string
   display_name: string
+  category: ModelCategory
   base_url: string
   api_key_set: boolean
   api_key_hint: string
@@ -82,6 +105,7 @@ export interface ModelConfigInput {
   provider_id: string
   model_code: string
   display_name?: string
+  category?: ModelCategory
   base_url?: string
   api_key?: string
   temperature?: number
@@ -99,6 +123,10 @@ export interface Bot {
   system_prompt: string
   model_config_id: string
   model_display_name: string
+  image_model_config_id: string
+  image_model_display_name: string
+  video_model_config_id: string
+  video_model_display_name: string
   temperature: number
   max_tokens: number
   welcome_message: string
@@ -115,6 +143,8 @@ export interface BotInput {
   description?: string
   system_prompt?: string
   model_config_id?: string
+  image_model_config_id?: string
+  video_model_config_id?: string
   temperature?: number
   max_tokens?: number
   welcome_message?: string
@@ -140,6 +170,9 @@ export interface Conversation {
   bot_avatar: string
   user_id: string
   title: string
+  model_config_id: string
+  image_model_config_id: string
+  video_model_config_id: string
   pinned: boolean
   message_count: number
   last_message_preview: string

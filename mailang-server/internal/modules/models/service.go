@@ -46,6 +46,14 @@ type ProviderDTO struct {
 	Protocol    string `json:"protocol"`
 	BaseURL     string `json:"base_url"`
 	Description string `json:"description"`
+	Builtin     bool   `json:"builtin"`
+}
+
+type ProviderInput struct {
+	Name        string `json:"name"`
+	Protocol    string `json:"protocol"`
+	BaseURL     string `json:"base_url"`
+	Description string `json:"description"`
 }
 
 type ModelDTO struct {
@@ -55,6 +63,7 @@ type ModelDTO struct {
 	ModelCode     string       `json:"model_code"`
 	DisplayName   string       `json:"display_name"`
 	ContextWindow int          `json:"context_window"`
+	Category      string       `json:"category"`
 	Capabilities  Capabilities `json:"capabilities"`
 }
 
@@ -67,6 +76,7 @@ type ConfigDTO struct {
 	ModelID      string       `json:"model_id"`
 	ModelCode    string       `json:"model_code"`
 	DisplayName  string       `json:"display_name"`
+	Category     string       `json:"category"`
 	BaseURL      string       `json:"base_url"`
 	APIKeySet    bool         `json:"api_key_set"`
 	APIKeyHint   string       `json:"api_key_hint"`
@@ -88,6 +98,7 @@ type Resolved struct {
 	APIKey        string
 	ModelCode     string
 	DisplayName   string
+	Category      string
 	Temperature   float64
 	MaxTokens     int
 	ContextWindow int
@@ -110,7 +121,7 @@ func (s *Service) Providers(ctx context.Context) ([]ProviderDTO, error) {
 	}
 	out := make([]ProviderDTO, 0, len(items))
 	for _, p := range items {
-		out = append(out, ProviderDTO{ID: p.ID, Name: p.Name, Protocol: p.Protocol, BaseURL: p.BaseURL, Description: p.Description})
+		out = append(out, toProviderDTO(p))
 	}
 	return out, nil
 }
@@ -127,10 +138,17 @@ func (s *Service) providerNameMap(ctx context.Context) (map[string]Provider, err
 	return m, nil
 }
 
-func (s *Service) Models(ctx context.Context, providerID string) ([]ModelDTO, error) {
+func (s *Service) Models(ctx context.Context, providerID, category string) ([]ModelDTO, error) {
 	q := s.db.WithContext(ctx).Order("created_at asc")
 	if providerID != "" {
 		q = q.Where("provider_id = ?", providerID)
+	}
+	if strings.TrimSpace(category) != "" {
+		if NormalizeCategory(category) == CategoryChat {
+			q = q.Where("category = ? OR category = '' OR category IS NULL", CategoryChat)
+		} else {
+			q = q.Where("category = ?", NormalizeCategory(category))
+		}
 	}
 	var items []Model
 	if err := q.Find(&items).Error; err != nil {
@@ -156,8 +174,13 @@ func (s *Service) toModelDTO(m Model) ModelDTO {
 		ModelCode:     m.ModelCode,
 		DisplayName:   m.DisplayName,
 		ContextWindow: m.ContextWindow,
+		Category:      NormalizeCategory(m.Category),
 		Capabilities:  parseCapabilities(m.Capabilities),
 	}
+}
+
+func toProviderDTO(p Provider) ProviderDTO {
+	return ProviderDTO{ID: p.ID, Name: p.Name, Protocol: p.Protocol, BaseURL: p.BaseURL, Description: p.Description, Builtin: p.Builtin}
 }
 
 func (s *Service) Configs(ctx context.Context, workspaceID string) ([]ConfigDTO, error) {
@@ -218,6 +241,7 @@ func toConfigDTO(cfg ModelConfig, p Provider, m Model) ConfigDTO {
 		ModelID:      cfg.ModelID,
 		ModelCode:    cfg.ModelCode,
 		DisplayName:  cfg.DisplayName,
+		Category:     categoryOf(cfg.Category, m.Category),
 		BaseURL:      cfg.BaseURL,
 		APIKeySet:    cfg.APIKeyCiphertext != "",
 		APIKeyHint:   cfg.APIKeyHint,
@@ -242,11 +266,19 @@ func (s *Service) GetConfig(ctx context.Context, id string) (*ModelConfig, error
 }
 
 func (s *Service) DefaultConfig(ctx context.Context, workspaceID string) (*ModelConfig, error) {
+	return s.DefaultConfigByCategory(ctx, workspaceID, CategoryChat)
+}
+
+func (s *Service) DefaultConfigByCategory(ctx context.Context, workspaceID, category string) (*ModelConfig, error) {
+	category = NormalizeCategory(category)
 	var cfg ModelConfig
-	err := s.db.WithContext(ctx).
-		Where("workspace_id = ? AND enabled = ?", workspaceID, true).
-		Order("is_default desc, created_at asc").
-		First(&cfg).Error
+	q := s.db.WithContext(ctx).Where("workspace_id = ? AND enabled = ?", workspaceID, true)
+	if category == CategoryChat {
+		q = q.Where("category = ? OR category = '' OR category IS NULL", CategoryChat)
+	} else {
+		q = q.Where("category = ?", category)
+	}
+	err := q.Order("is_default desc, created_at asc").First(&cfg).Error
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return nil, apperr.NotFound("no enabled model config, add one in 设置 → 模型")
@@ -300,6 +332,7 @@ func (s *Service) Resolve(ctx context.Context, workspaceID, configID string) (*R
 		APIKey:        apiKey,
 		ModelCode:     cfg.ModelCode,
 		DisplayName:   cfg.DisplayName,
+		Category:      categoryOf(cfg.Category, model.Category),
 		Temperature:   cfg.Temperature,
 		MaxTokens:     cfg.MaxTokens,
 		ContextWindow: model.ContextWindow,
@@ -311,6 +344,7 @@ type ConfigInput struct {
 	ProviderID  string   `json:"provider_id"`
 	ModelCode   string   `json:"model_code"`
 	DisplayName string   `json:"display_name"`
+	Category    string   `json:"category"`
 	BaseURL     string   `json:"base_url"`
 	APIKey      string   `json:"api_key"`
 	Temperature *float64 `json:"temperature"`
@@ -327,9 +361,13 @@ func (s *Service) CreateConfig(ctx context.Context, workspaceID string, in Confi
 	if err := s.db.WithContext(ctx).First(&provider, "id = ?", in.ProviderID).Error; err != nil {
 		return ConfigDTO{}, apperr.NotFound("provider not found")
 	}
-	model, err := s.ensureModel(ctx, in.ProviderID, in.ModelCode, in.DisplayName)
+	category := NormalizeCategory(firstNonEmpty(in.Category, ""))
+	model, err := s.ensureModel(ctx, in.ProviderID, in.ModelCode, in.DisplayName, category)
 	if err != nil {
 		return ConfigDTO{}, err
+	}
+	if in.Category == "" {
+		category = NormalizeCategory(model.Category)
 	}
 
 	cfg := &ModelConfig{
@@ -339,6 +377,7 @@ func (s *Service) CreateConfig(ctx context.Context, workspaceID string, in Confi
 		ModelID:     model.ID,
 		ModelCode:   in.ModelCode,
 		DisplayName: firstNonEmpty(in.DisplayName, model.DisplayName, in.ModelCode),
+		Category:    category,
 		BaseURL:     firstNonEmpty(in.BaseURL, provider.BaseURL),
 		Temperature: 0.7,
 		MaxTokens:   4096,
@@ -362,7 +401,9 @@ func (s *Service) CreateConfig(ctx context.Context, workspaceID string, in Confi
 		cfg.APIKeyHint = security.Hint(in.APIKey)
 	}
 	if in.IsDefault != nil && *in.IsDefault {
-		s.db.WithContext(ctx).Model(&ModelConfig{}).Where("workspace_id = ?", workspaceID).Update("is_default", false)
+		s.clearDefault(ctx, workspaceID, cfg.Category)
+		cfg.IsDefault = true
+	} else if _, err := s.DefaultConfigByCategory(ctx, workspaceID, cfg.Category); err != nil {
 		cfg.IsDefault = true
 	}
 	if err := s.db.WithContext(ctx).Create(cfg).Error; err != nil {
@@ -400,15 +441,22 @@ func (s *Service) UpdateConfig(ctx context.Context, workspaceID, id string, in C
 		if in.ModelCode != "" {
 			code = in.ModelCode
 		}
-		model, err := s.ensureModel(ctx, cfg.ProviderID, code, in.DisplayName)
+		category := NormalizeCategory(firstNonEmpty(in.Category, cfg.Category))
+		model, err := s.ensureModel(ctx, cfg.ProviderID, code, in.DisplayName, category)
 		if err != nil {
 			return ConfigDTO{}, err
 		}
 		cfg.ModelCode = model.ModelCode
 		cfg.ModelID = model.ID
+		if in.Category == "" {
+			cfg.Category = NormalizeCategory(firstNonEmpty(cfg.Category, model.Category))
+		}
 		if in.DisplayName == "" && strings.TrimSpace(cfg.DisplayName) == "" {
 			cfg.DisplayName = firstNonEmpty(model.DisplayName, model.ModelCode)
 		}
+	}
+	if in.Category != "" {
+		cfg.Category = NormalizeCategory(in.Category)
 	}
 	if in.DisplayName != "" {
 		cfg.DisplayName = in.DisplayName
@@ -433,8 +481,8 @@ func (s *Service) UpdateConfig(ctx context.Context, workspaceID, id string, in C
 	if in.Enabled != nil {
 		cfg.Enabled = *in.Enabled
 	}
-	if in.IsDefault != nil && *in.IsDefault && !cfg.IsDefault {
-		s.db.WithContext(ctx).Model(&ModelConfig{}).Where("workspace_id = ?", workspaceID).Update("is_default", false)
+	if in.IsDefault != nil && *in.IsDefault {
+		s.clearDefault(ctx, workspaceID, cfg.Category)
 		cfg.IsDefault = true
 	}
 	if err := s.db.WithContext(ctx).Save(cfg).Error; err != nil {
@@ -484,12 +532,27 @@ func (s *Service) Test(ctx context.Context, workspaceID, id string, ping func(ct
 // 严格拒绝会让「OpenAI 兼容」类供应商无法接入未声明的模型（Ollama、Qwen 等），
 // 而默默忽略又会产出 ModelID 为空、capabilities 全 false 的脏配置。折中做法是
 // 自动登记：capabilities 保守地只声明 streaming。
-func (s *Service) ensureModel(ctx context.Context, providerID, code, displayName string) (*Model, error) {
+func (s *Service) clearDefault(ctx context.Context, workspaceID, category string) {
+	category = NormalizeCategory(category)
+	q := s.db.WithContext(ctx).Model(&ModelConfig{}).Where("workspace_id = ?", workspaceID)
+	if category == CategoryChat {
+		q = q.Where("category = ? OR category = '' OR category IS NULL", CategoryChat)
+	} else {
+		q = q.Where("category = ?", category)
+	}
+	q.Update("is_default", false)
+}
+
+func (s *Service) ensureModel(ctx context.Context, providerID, code, displayName, category string) (*Model, error) {
 	var model Model
 	err := s.db.WithContext(ctx).
 		Where("provider_id = ? AND model_code = ?", providerID, code).
 		First(&model).Error
 	if err == nil {
+		if category != "" && NormalizeCategory(model.Category) != NormalizeCategory(category) && model.Category == "" {
+			model.Category = NormalizeCategory(category)
+			_ = s.db.WithContext(ctx).Save(&model).Error
+		}
 		return &model, nil
 	}
 	if err != gorm.ErrRecordNotFound {
@@ -502,12 +565,145 @@ func (s *Service) ensureModel(ctx context.Context, providerID, code, displayName
 		ModelCode:     code,
 		DisplayName:   firstNonEmpty(displayName, code),
 		ContextWindow: 32768,
+		Category:      NormalizeCategory(category),
 		Capabilities:  "streaming",
 	}
 	if err := s.db.WithContext(ctx).Create(&model).Error; err != nil {
 		return nil, apperr.Wrap(err, "register model")
 	}
 	return &model, nil
+}
+
+// EnsureWorkspaceDefaults 给新空间写入可立即对话的演示模型配置。
+func (s *Service) EnsureWorkspaceDefaults(ctx context.Context, workspaceID string) error {
+	var n int64
+	if err := s.db.WithContext(ctx).Model(&ModelConfig{}).Where("workspace_id = ?", workspaceID).Count(&n).Error; err != nil {
+		return apperr.Wrap(err, "count workspace model configs")
+	}
+	if n > 0 {
+		return nil
+	}
+	var provider Provider
+	if err := s.db.WithContext(ctx).Where("protocol = ?", "mock").Order("created_at asc").First(&provider).Error; err != nil {
+		return nil
+	}
+	seeds := []ConfigInput{
+		{ProviderID: provider.ID, ModelCode: "mailang-demo", DisplayName: "麦浪演示模型", Category: CategoryChat},
+		{ProviderID: provider.ID, ModelCode: "mailang-demo-image", DisplayName: "麦浪演示图像", Category: CategoryImage},
+		{ProviderID: provider.ID, ModelCode: "mailang-demo-video", DisplayName: "麦浪演示视频", Category: CategoryVideo},
+	}
+	for _, in := range seeds {
+		yes := true
+		in.IsDefault = &yes
+		if _, err := s.CreateConfig(ctx, workspaceID, in); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) CreateProvider(ctx context.Context, in ProviderInput) (ProviderDTO, error) {
+	name := strings.TrimSpace(in.Name)
+	protocol := strings.ToLower(strings.TrimSpace(in.Protocol))
+	if name == "" {
+		return ProviderDTO{}, apperr.BadRequest("供应商名称必填")
+	}
+	switch protocol {
+	case "openai", "anthropic", "gemini":
+	default:
+		return ProviderDTO{}, apperr.BadRequest("protocol 仅支持 openai / anthropic / gemini")
+	}
+	p := Provider{
+		ID:          uuid.NewString(),
+		Name:        name,
+		Protocol:    protocol,
+		BaseURL:     strings.TrimSpace(in.BaseURL),
+		Description: strings.TrimSpace(in.Description),
+		Builtin:     false,
+	}
+	if err := s.db.WithContext(ctx).Create(&p).Error; err != nil {
+		return ProviderDTO{}, apperr.Wrap(err, "create provider")
+	}
+	return toProviderDTO(p), nil
+}
+
+func (s *Service) UpdateProvider(ctx context.Context, id string, in ProviderInput) (ProviderDTO, error) {
+	var p Provider
+	if err := s.db.WithContext(ctx).First(&p, "id = ?", id).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return ProviderDTO{}, apperr.NotFound("provider not found")
+		}
+		return ProviderDTO{}, apperr.Wrap(err, "load provider")
+	}
+	if strings.TrimSpace(in.Name) != "" {
+		p.Name = strings.TrimSpace(in.Name)
+	}
+	if !p.Builtin && strings.TrimSpace(in.Protocol) != "" {
+		protocol := strings.ToLower(strings.TrimSpace(in.Protocol))
+		switch protocol {
+		case "openai", "anthropic", "gemini":
+			p.Protocol = protocol
+		default:
+			return ProviderDTO{}, apperr.BadRequest("protocol 仅支持 openai / anthropic / gemini")
+		}
+	}
+	if in.BaseURL != "" || !p.Builtin {
+		p.BaseURL = strings.TrimSpace(in.BaseURL)
+	}
+	if in.Description != "" || !p.Builtin {
+		p.Description = strings.TrimSpace(in.Description)
+	}
+	if err := s.db.WithContext(ctx).Save(&p).Error; err != nil {
+		return ProviderDTO{}, apperr.Wrap(err, "update provider")
+	}
+	return toProviderDTO(p), nil
+}
+
+func (s *Service) DeleteProvider(ctx context.Context, id string) error {
+	var p Provider
+	if err := s.db.WithContext(ctx).First(&p, "id = ?", id).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return apperr.NotFound("provider not found")
+		}
+		return apperr.Wrap(err, "load provider")
+	}
+	if p.Builtin {
+		return apperr.BadRequest("内置供应商不能删除")
+	}
+	var n int64
+	if err := s.db.WithContext(ctx).Model(&ModelConfig{}).Where("provider_id = ?", id).Count(&n).Error; err != nil {
+		return apperr.Wrap(err, "count provider configs")
+	}
+	if n > 0 {
+		return apperr.Conflict("该供应商仍有模型配置，请先删除相关配置")
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("provider_id = ?", id).Delete(&Model{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&Provider{}, "id = ?", id).Error
+	})
+}
+
+// RequireConfig 校验配置属于当前空间、已启用，且分类匹配。
+func (s *Service) RequireConfig(ctx context.Context, workspaceID, id, category string) (*ModelConfig, error) {
+	if strings.TrimSpace(id) == "" {
+		return nil, nil
+	}
+	cfg, err := s.GetConfig(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.WorkspaceID != workspaceID {
+		return nil, apperr.Forbidden("model config belongs to another workspace")
+	}
+	if !cfg.Enabled {
+		return nil, apperr.BadRequest("模型配置已禁用")
+	}
+	if category != "" && categoryOf(cfg.Category) != NormalizeCategory(category) {
+		return nil, apperr.BadRequest("模型分类不匹配，需要" + categoryOf(category) + "类配置")
+	}
+	return cfg, nil
 }
 
 func firstNonEmpty(values ...string) string {

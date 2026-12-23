@@ -13,6 +13,14 @@ export function createWorkspace(input: { name: string; description?: string }): 
   return http.post<Workspace>('/workspaces', input)
 }
 
+export function updateWorkspace(id: string, input: { name?: string; description?: string }): Promise<Workspace> {
+  return http.patch<Workspace>(`/workspaces/${id}`, input)
+}
+
+export function deleteWorkspace(id: string): Promise<{ deleted: boolean }> {
+  return http.del<{ deleted: boolean }>(`/workspaces/${id}`)
+}
+
 export function listSkills(): Promise<Skill[]> {
   return http.get<Skill[]>('/skills')
 }
