@@ -15,6 +15,7 @@ import (
 
 	"github.com/mailang/mailang-server/internal/config"
 	botmod "github.com/mailang/mailang-server/internal/modules/bot"
+	chatmod "github.com/mailang/mailang-server/internal/modules/chat"
 	convmod "github.com/mailang/mailang-server/internal/modules/conversation"
 	idmod "github.com/mailang/mailang-server/internal/modules/identity"
 	modelmod "github.com/mailang/mailang-server/internal/modules/models"
@@ -70,6 +71,8 @@ func Migrate(db *gorm.DB) error {
 		&convmod.Message{},
 		&convmod.MessagePart{},
 		&skillmod.Skill{},
+		// ai_run：跨实例取消通道（详见 chat/runstore.go）
+		&chatmod.Run{},
 	)
 }
 

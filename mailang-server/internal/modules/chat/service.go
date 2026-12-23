@@ -33,7 +33,13 @@ type Service struct {
 
 	mu   sync.Mutex
 	runs map[string]context.CancelFunc
+
+	// store 是跨实例取消通道；为 nil 时退化为单机内存取消（仅测试/兼容）。
+	store RunStore
 }
+
+// SetRunStore 注入持久化 run 存储。构造函数保持不变，避免触碰所有调用方。
+func (s *Service) SetRunStore(store RunStore) { s.store = store }
 
 func NewService(convs *conversation.Service, bots *bot.Service, configs *models.Service, ws *workspace.Service, reg *gateway.Registry) *Service {
 	return &Service{convs: convs, bots: bots, configs: configs, ws: ws, reg: reg, runs: map[string]context.CancelFunc{}}
@@ -57,17 +63,25 @@ func (s *Service) untrack(runID string) {
 	delete(s.runs, runID)
 }
 
-// Cancel stops a running generation. Closing the browser connection alone is
-// deliberately not treated as a cancel.
-func (s *Service) Cancel(runID string) bool {
+// Cancel 停止一次生成。
+//
+// 先走本机 map（同一实例发起的 run 立即生效），再写数据库标记，让持有该 run 的
+// 其他实例通过轮询发现。任何一个环节命中都算取消成功。
+func (s *Service) Cancel(ctx context.Context, runID string) bool {
 	s.mu.Lock()
-	cancel, ok := s.runs[runID]
+	cancel, local := s.runs[runID]
 	s.mu.Unlock()
-	if !ok {
-		return false
+	if local {
+		cancel()
 	}
-	cancel()
-	return true
+
+	flagged := false
+	if s.store != nil {
+		if found, err := s.store.RequestCancel(ctx, runID); err == nil && found {
+			flagged = true
+		}
+	}
+	return local || flagged
 }
 
 type StreamInput struct {
@@ -227,6 +241,20 @@ func (s *Service) Stream(parent context.Context, convID string, in StreamInput, 
 	s.track(runID, cancel)
 	defer s.untrack(runID)
 
+	// 落库并开始监听跨实例取消信号；终态在下方 status 确定后回写。
+	var stopWatch func()
+	if s.store != nil {
+		if err := s.store.Start(context.WithoutCancel(parent), &Run{
+			ID:             runID,
+			ConversationID: convID,
+			MessageID:      assistantMsg.ID,
+			Status:         RunRunning,
+		}); err == nil {
+			stopWatch = s.watchCancel(runCtx, runID, cancel)
+			defer stopWatch()
+		}
+	}
+
 	if err := emit("run_started", runStartedPayload{
 		RunID:            runID,
 		ConversationID:   convID,
@@ -277,6 +305,12 @@ func (s *Service) Stream(parent context.Context, convID string, in StreamInput, 
 		status          = "completed"
 		lastFlush       = time.Now()
 	)
+
+	if s.store != nil && stopWatch != nil {
+		defer func() {
+			_ = s.store.Finish(context.WithoutCancel(parent), runID, runStatusFor(status))
+		}()
+	}
 
 	events, err := provider.ChatStream(runCtx, cfg, req)
 	if err != nil {

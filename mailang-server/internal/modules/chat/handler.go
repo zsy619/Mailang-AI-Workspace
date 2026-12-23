@@ -100,5 +100,5 @@ func (h *Handler) cancel(ctx context.Context, c *app.RequestContext) {
 		response.Fail(c, 400, 40001, "run id required")
 		return
 	}
-	response.OK(c, map[string]any{"cancelled": h.svc.Cancel(runID)})
+	response.OK(c, map[string]any{"cancelled": h.svc.Cancel(ctx, runID)})
 }

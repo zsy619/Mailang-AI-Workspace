@@ -58,6 +58,8 @@ func New(deps Deps) *server.Hertz {
 	botSvc = bot.NewService(deps.DB, modelSvc, convSvc) // second pass: now with the counter
 	skillSvc := skill.NewService(deps.DB)
 	chatSvc := chat.NewService(convSvc, botSvc, modelSvc, wsSvc, deps.Registry)
+	// 取消必须能跨实例路由：run 落库后，任一实例都能写取消标记。
+	chatSvc.SetRunStore(chat.NewGormRunStore(deps.DB))
 
 	api := h.Group("/api/v1")
 	if deps.Config.AuthToken != "" {

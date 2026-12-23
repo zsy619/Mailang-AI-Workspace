@@ -42,6 +42,7 @@ func newFixture(t *testing.T) *fixture {
 		&idmod.User{}, &wsmod.Workspace{}, &wsmod.Member{},
 		&modelmod.Provider{}, &modelmod.Model{}, &modelmod.ModelConfig{},
 		&botmod.Bot{}, &convmod.Conversation{}, &convmod.Message{}, &convmod.MessagePart{},
+		&Run{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -233,7 +234,7 @@ func TestCancelStopsRunAndKeepsPartialContent(t *testing.T) {
 
 	// Let a few deltas land, then cancel through the public API.
 	time.Sleep(300 * time.Millisecond)
-	if !f.svc.Cancel(id) {
+	if !f.svc.Cancel(context.Background(), id) {
 		t.Fatal("Cancel should report true for an active run")
 	}
 
@@ -266,7 +267,7 @@ func TestCancelStopsRunAndKeepsPartialContent(t *testing.T) {
 	if partial == "" {
 		t.Fatal("partial content must be preserved when cancelled")
 	}
-	if f.svc.Cancel(id) {
+	if f.svc.Cancel(context.Background(), id) {
 		t.Fatal("cancelling an unknown/finished run must report false")
 	}
 }

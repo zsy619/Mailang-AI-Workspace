@@ -34,6 +34,7 @@ erDiagram
 | `ai_message` | `id, conversation_id, parent_id, role, status, model_name, prompt_tokens, completion_tokens, total_tokens, error` | **无 content 字段** |
 | `ai_message_part` | `id, message_id, part_type, content, metadata, sort_order` | `part_type ∈ {text, thinking, tool_call, tool_result, file, image, code}` |
 | `ai_skill` | `id, name, description, icon, category, enabled` | P1 执行引擎的元数据载体 |
+| `ai_run` | `id, conversation_id, message_id, status, cancel_requested` | 跨实例取消通道：`status ∈ {running, completed, cancelled, failed}`；任一实例写 `cancel_requested`，持有 run 的实例轮询后取消（见 `chat/runstore.go`） |
 
 ## 3. 为什么消息拆成 Message + Part
 

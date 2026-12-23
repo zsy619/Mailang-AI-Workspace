@@ -140,3 +140,40 @@ cd mailang-server && go test ./...        # 5 个包全绿
 python3 mailang-server/scripts/smoke_p0.py # 流式完整性 + 软删除
 MAILANG_HTTP_ADDR=:8790 ./bin/mailang-server &   # 然后 kill -TERM，观察优雅退出
 ```
+
+---
+
+## 7. B-04 跨实例取消（本轮新增）
+
+原实现把 `context.CancelFunc` 放在 `chat.Service.runs` 这个进程内 map 里：多副本部署时，
+`POST /runs/:id/cancel` 落到没有该 run 的实例就完全无效（表面 404，实际用户看到「点了停止没反应」）。
+
+### 做法
+
+新增 `ai_run` 表作为取消通道（`chat/runstore.go`）：
+
+| 角色 | 行为 |
+| --- | --- |
+| 发起方（实例 A） | run 开始写 `status=running`，结束后回写 `completed/cancelled/failed` |
+| 取消方（任意实例） | 只写 `cancel_requested=true`，不需要知道 run 在哪台机器 |
+| 持有方（实例 A） | 每 300ms 点查一次 `cancel_requested`，为真则 `cancel()`，流随即停止 |
+
+本机取消仍走内存 map（零延迟快路径），DB 标记只为跨实例兜底。
+
+### 取舍
+
+- **不引入 Redis**：单表 + 轮询已满足「取消必须生效」的正确性要求；代价是取消延迟上限 300ms。
+- 每 run 约 3 次/秒点查，按 `id` 主键，压力可忽略；真需要更低延迟或更高并发时，
+  把 `RunStore` 换成 Redis 实现即可，调用方（`chat.Service`）零改动。
+
+### 验证
+
+| 方式 | 结果 |
+| --- | --- |
+| `TestCancelWorksAcrossInstances` | 两个 `Service` 共享同一 DB，实例 B 取消实例 A 的 run → 消息 `cancelled`、`ai_run.status=cancelled` |
+| `TestCancelUnknownRunReturnsFalse` | 未知 run 返回 `false`，前端不会误报成功 |
+| 进程级实测 | 取消前 `running / 0`，取消后 `cancelled / 1`，助手消息 `cancelled` 且保留已生成内容；未知 run 返回 `{"cancelled":false}` |
+
+```bash
+cd mailang-server && go test ./internal/modules/chat/ -run Cancel -v
+```
