@@ -1,3 +1,5 @@
+// Package config loads runtime configuration from environment variables,
+// optionally seeded by a .env file at the repository root.
 package config
 
 import (
@@ -12,6 +14,12 @@ import (
 // DefaultSecretKey 是开发环境兜底密钥。生产环境绝不允许使用它：
 // 一旦沿用，所有供应商 API Key 都等于用公开字符串加密。
 const DefaultSecretKey = "mailang-dev-secret-key-change-me-32b"
+
+// DevAuthToken 是 dev 模式下「零配置可跑」的固定令牌。
+//
+// 它是公开的，只用于本地开发；生产模式会拒绝任何短于 16 字符的 token，
+// 并且 F-06 明确禁止沿用占位密钥 —— 所以它不会成为生产后门。
+const DevAuthToken = "mailang-dev-token"
 
 // placeholderSecrets 是历史遗留的占位值，与 DefaultSecretKey 一并拒绝。
 var placeholderSecrets = map[string]struct{}{
@@ -39,6 +47,29 @@ func (c *Config) IsProduction() bool {
 	default:
 		return false
 	}
+}
+
+// RequireAuth 决定某个环境是否强制鉴权。
+//
+// dev 模式不再等于「不设防」：未显式设置 MAILANG_AUTH_TOKEN 时会回落到
+// DevAuthToken，因此本机暴露在局域网时也不会变成全量开放接口。
+// 可用 MAILANG_DEV_AUTH=off 显式关闭（仅当你在完全可信的环境里调试）。
+func (c *Config) RequireAuth() bool {
+	if c.IsProduction() {
+		return true
+	}
+	return !strings.EqualFold(strings.TrimSpace(os.Getenv("MAILANG_DEV_AUTH")), "off")
+}
+
+// EffectiveToken 返回真正用于校验的 token。
+func (c *Config) EffectiveToken() string {
+	if token := strings.TrimSpace(c.AuthToken); token != "" {
+		return token
+	}
+	if c.IsProduction() {
+		return ""
+	}
+	return DevAuthToken
 }
 
 // Load reads .env (if present) then resolves configuration.
@@ -134,8 +165,12 @@ func splitList(value string) []string {
 // Describe 打印关键安全配置的自检结果（不含密钥本身），便于部署时确认。
 func (c *Config) Describe() string {
 	auth := "未启用"
-	if c.AuthToken != "" {
-		auth = "已启用"
+	if c.RequireAuth() {
+		if strings.TrimSpace(c.AuthToken) == "" {
+			auth = "已启用（dev 默认令牌）"
+		} else {
+			auth = "已启用"
+		}
 	}
 	origins := "未限制（仅开发）"
 	if len(c.AllowedOrigins) > 0 {

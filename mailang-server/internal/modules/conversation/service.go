@@ -553,14 +553,29 @@ func (s *Service) TouchConversation(ctx context.Context, convID, preview string)
 	return s.db.WithContext(ctx).Model(&Conversation{}).Where("id = ?", convID).Updates(updates).Error
 }
 
+// GetMessage 按 (id, conversationID) 取单条消息，跨会话查不到。
+func (s *Service) GetMessage(ctx context.Context, convID, messageID string) (*Message, error) {
+	var m Message
+	if err := s.db.WithContext(ctx).
+		Where("id = ? AND conversation_id = ?", messageID, convID).
+		First(&m).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil, apperr.NotFound("message not found")
+		}
+		return nil, apperr.Wrap(err, "load message")
+	}
+	return &m, nil
+}
+
 // DeleteMessage removes an assistant message (used by regenerate so history
-// stays linear instead of branching).
-func (s *Service) DeleteMessage(ctx context.Context, messageID string) error {
+// stays linear instead of branching). 会话范围写在 WHERE 里：即使调用方传入
+// 合法 id，也不可能删掉别的会话的消息。
+func (s *Service) DeleteMessage(ctx context.Context, convID, messageID string) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("message_id = ?", messageID).Delete(&MessagePart{}).Error; err != nil {
 			return err
 		}
-		return tx.Delete(&Message{}, "id = ?", messageID).Error
+		return tx.Where("id = ? AND conversation_id = ?", messageID, convID).Delete(&Message{}).Error
 	})
 }
 

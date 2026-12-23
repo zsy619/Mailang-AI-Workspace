@@ -250,3 +250,72 @@ cd mailang-server && go test ./internal/config/ ./internal/router/ ./internal/mo
 | `internal/config` | 7 个测试全绿（校验规则 + Origin 白名单匹配） |
 | `internal/router` | 3 个测试全绿（CORS 三场景 + 鉴权五种输入） |
 | `internal/modules/workspace` | 批量计数与逐个查询一致 |
+
+---
+
+## 9. A-18 重新生成守卫 + F-08 安全响应头 + dev 强制鉴权
+
+### A-18：先纠正原清单的措辞
+
+原条目写「构造请求可删任意消息」——**不准确**。旧实现用 `Messages(convID, ...)` 取候选，
+跨会话的 id 本就查不到，删不掉别人的消息。真实缺陷是另外两个：
+
+1. **不校验角色**：传一个 *user* 消息 id，会先删掉用户的提问，再对着「没有问题」的上下文生成回答（数据丢失）。
+2. **只搜最近 200 条**：更早的消息重新生成会静默 404。
+
+现在的三重校验：
+
+| 校验 | 实现 |
+| --- | --- |
+| 属于当前会话 | `GetMessage(ctx, convID, id)`，WHERE 带 `conversation_id` |
+| 角色必须是 assistant | 否则返回「只能重新生成 AI 的回答」 |
+| 必须是末尾消息 | 取最后一条比较 id，否则拒绝 |
+
+`DeleteMessage` 的 WHERE 也补上了 `conversation_id`，作为最后一道防线。
+
+回归（`chat/regenerate_test.go`）：拒 user 消息、拒跨会话、拒非末尾、正常替换四个用例。
+
+### F-08：安全响应头
+
+后端中间件统一输出，不依赖 nginx（开发态 Vite 直连也有）：
+
+```
+X-Content-Type-Options: nosniff
+X-Frame-Options: SAMEORIGIN
+Referrer-Policy: strict-origin-when-cross-origin
+Permissions-Policy: geolocation=(), microphone=(), camera=()
+```
+
+nginx 侧补 CSP、`gzip_proxied any`；HSTS 以注释保留（compose 当前走 HTTP，启用会锁死访问）。
+
+**这里踩到一个真 bug**：首版写成 `h := c.Response.Header` 然后 `h.Set(...)` ——
+`ResponseHeader` 是值类型，Set 写到副本上，**响应里一个头都没有**。
+是 `TestSecurityHeadersPresent` 断言失败才暴露的；若只做人工 curl 检查会以为已经生效。
+
+### dev 模式强制鉴权
+
+`RequireAuth()`：dev 默认也要求 token，未显式配置时回落到公开的开发令牌 `mailang-dev-token`
+（可用 `MAILANG_DEV_AUTH=off` 显式关闭）。生产永不回落（`EffectiveToken` 在 prod 返回空并要求显式配置）。
+
+配套改动：
+- `scripts/dev.sh` 导出 `MAILANG_AUTH_TOKEN` 并把 `VITE_DEV_TOKEN` 注入 Vite
+- `lib/http.ts` 的 `getToken()` 先读 localStorage，再读 `VITE_DEV_TOKEN`
+- 两个验证脚本（`smoke_p0.py`、`verify_real_provider.py`）自动带 Authorization
+
+### 进程级实测
+
+```
+无 token 访问 /api/v1/session      → 401
+Bearer mailang-dev-token          → 200
+Bearer wrong-token-value          → 401
+/healthz（不需鉴权）                → 200
+安全响应头 4 项                     → 全部出现
+Vite 进程环境                       → VITE_DEV_TOKEN=mailang-dev-token
+前端代理 + token                    → 200（麦浪用户，3 bots）
+```
+
+### 顺带修掉的脚本脆弱性
+
+`smoke_p0.py` 原先取「最近一条会话」做流式测试，而最近一条可能绑着外部供应商
+（本轮就撞上账户欠费的 Qwen，`status: failed`）。改为**自建会话 + 选演示模型**，
+并在结束时清理。重跑结果：168 个 delta、流式 504 字 = 落库 504 字、软删除快照可读。

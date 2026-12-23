@@ -21,6 +21,9 @@ LOG_DIR="$ROOT/.dev-logs"
 BACKEND_PORT="${BACKEND_PORT:-8787}"
 FRONTEND_PORT="${FRONTEND_PORT:-5173}"
 
+# dev 模式同样强制鉴权：未显式设置时用固定开发令牌，前后端保持一致。
+export MAILANG_AUTH_TOKEN="${MAILANG_AUTH_TOKEN:-mailang-dev-token}"
+
 BACKEND_URL="http://127.0.0.1:${BACKEND_PORT}"
 # Vite 代理目标，必须与后端保持一致
 MAILANG_BACKEND_URL="$BACKEND_URL"
@@ -143,7 +146,9 @@ if [ "$reuse_frontend" -eq 0 ]; then
   fi
 
   say "启动前端 → ${FRONTEND_URL}"
-  ( cd "$WEB_DIR" && exec pnpm dev --port "$FRONTEND_PORT" --strictPort ) \
+  # Vite 只暴露 VITE_ 前缀的变量；把开发令牌传进去，前端会自动带上 Authorization。
+  ( cd "$WEB_DIR" && exec env VITE_DEV_TOKEN="$MAILANG_AUTH_TOKEN" \
+      pnpm dev --port "$FRONTEND_PORT" --strictPort ) \
     >"$LOG_DIR/web.log" 2>&1 &
   pids+=("$!")
 

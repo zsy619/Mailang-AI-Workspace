@@ -151,26 +151,31 @@ func (s *Service) Stream(parent context.Context, convID string, in StreamInput, 
 	}
 
 	// Regenerate: drop the previous assistant answer so history stays linear.
+	//
+	// 必须同时校验三件事，否则会静默破坏数据：
+	//   1. 消息属于当前会话（GetMessage 的 WHERE 带 conversation_id）
+	//   2. 角色必须是 assistant —— 传 user 消息 ID 会把用户的提问删掉
+	//   3. 必须在本次会话的末尾，否则后续回答会失去上下文
 	var parentMessageID string
 	if in.RegenerateMessageID != "" {
-		var target conversation.MessageDTO
-		items, _, err := s.convs.Messages(parent, convID, "", 200)
+		target, err := s.convs.GetMessage(parent, convID, in.RegenerateMessageID)
 		if err != nil {
 			return err
 		}
-		for _, m := range items {
-			if m.ID == in.RegenerateMessageID {
-				target = m
-				break
-			}
+		if target.Role != "assistant" {
+			return apperr.BadRequest("只能重新生成 AI 的回答，不能重新生成自己的提问")
 		}
-		if target.ID == "" {
-			return apperr.NotFound("message not found")
+
+		items, _, err := s.convs.Messages(parent, convID, "", 1)
+		if err != nil {
+			return err
 		}
-		if target.ParentID != nil {
-			parentMessageID = *target.ParentID
+		if len(items) == 0 || items[len(items)-1].ID != target.ID {
+			return apperr.BadRequest("只能重新生成最后一条回答")
 		}
-		if err := s.convs.DeleteMessage(parent, target.ID); err != nil {
+
+		parentMessageID = target.ParentID
+		if err := s.convs.DeleteMessage(parent, convID, target.ID); err != nil {
 			return apperr.Wrap(err, "delete regenerated message")
 		}
 	}

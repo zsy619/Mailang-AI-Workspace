@@ -12,13 +12,15 @@ import os
 import urllib.request
 
 BASE = "http://127.0.0.1:8787/api/v1"
+# dev 模式同样强制鉴权；后端未显式配置时使用固定开发令牌。
+AUTH = os.environ.get("MAILANG_AUTH_TOKEN", "mailang-dev-token")
 KEY = os.environ["DASHSCOPE_API_KEY"]
 
 
 def call(method, path, body=None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
-        BASE + path, data=data, method=method, headers={"Content-Type": "application/json"}
+        BASE + path, data=data, method=method, headers={"Content-Type": "application/json", "Authorization": f"Bearer {AUTH}"}
     )
     with urllib.request.urlopen(req, timeout=60) as resp:
         return json.loads(resp.read())
@@ -68,7 +70,11 @@ req = urllib.request.Request(
     BASE + f"/conversations/{conv['id']}/messages/stream",
     data=body,
     method="POST",
-    headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+    headers={
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+            "Authorization": f"Bearer {AUTH}",
+        },
 )
 
 counts = {}

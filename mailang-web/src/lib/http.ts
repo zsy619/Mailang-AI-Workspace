@@ -33,12 +33,21 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && (err.name === 'AbortError' || err.name === 'TimeoutError')
 }
 
+/**
+ * 取鉴权 token。
+ *
+ * 1. localStorage 优先（生产：由用户或网关写入）；
+ * 2. 其次是构建期注入的 VITE_DEV_TOKEN —— dev.sh 在开启鉴权时会带上，
+ *    这样「dev 模式强制 token」不会让本地开发被迫手动配置。
+ */
 export function getToken(): string {
   try {
-    return localStorage.getItem(TOKEN_KEY) ?? ''
+    const stored = localStorage.getItem(TOKEN_KEY)
+    if (stored) return stored
   } catch {
-    return ''
+    /* storage may be unavailable (private mode) */
   }
+  return import.meta.env.VITE_DEV_TOKEN ?? ''
 }
 
 export function setToken(token: string) {

@@ -40,6 +40,7 @@ func New(deps Deps) *server.Hertz {
 	)
 
 	h.Use(cors(deps.Config))
+	h.Use(securityHeaders())
 
 	h.GET("/healthz", func(ctx context.Context, c *app.RequestContext) {
 		c.JSON(http.StatusOK, map[string]any{
@@ -63,8 +64,10 @@ func New(deps Deps) *server.Hertz {
 	chatSvc.SetRunStore(chat.NewGormRunStore(deps.DB))
 
 	api := h.Group("/api/v1")
-	if deps.Config.AuthToken != "" {
-		api.Use(bearerAuth(deps.Config.AuthToken))
+	// dev 模式同样强制鉴权（未显式配置时回落到固定开发令牌），
+	// 避免本机服务暴露到局域网后变成全量开放接口。
+	if token := deps.Config.EffectiveToken(); deps.Config.RequireAuth() && token != "" {
+		api.Use(bearerAuth(token))
 	}
 
 	identity.NewHandler(identitySvc).Register(api)
@@ -181,12 +184,29 @@ func cors(cfg *config.Config) app.HandlerFunc {
 	}
 }
 
+// securityHeaders 给所有响应补齐基础安全头（F-08）。
+//
+// 放在后端而不是只放在 nginx：开发态（Vite 直连）与任何自建反代都能拿到这些头，
+// 不依赖部署拓扑。nginx 侧对静态资源另有配置，API 路径不再重复添加以免出现双头。
+func securityHeaders() app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		// 注意：不能写 h := c.Response.Header —— ResponseHeader 是值类型，
+		// 那样 Set 会写到副本上，响应里一个头都不会出现（已由测试柱住）。
+		c.Response.Header.Set("X-Content-Type-Options", "nosniff")
+		c.Response.Header.Set("X-Frame-Options", "SAMEORIGIN")
+		c.Response.Header.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		c.Response.Header.Set("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+		c.Next(ctx)
+	}
+}
+
+// bearerAuth 校验 Authorization: Bearer <token>。
+// 常量时间比较，避免按字节泄露 token 前缀。
 func bearerAuth(token string) app.HandlerFunc {
 	want := []byte(token)
 	return func(ctx context.Context, c *app.RequestContext) {
 		header := string(c.GetHeader("Authorization"))
 		got := strings.TrimPrefix(header, "Bearer ")
-		// 常量时间比较，避免按字节泄露 token 前缀。
 		if !strings.HasPrefix(header, "Bearer ") || subtle.ConstantTimeCompare([]byte(got), want) != 1 {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, map[string]any{
 				"code": 40101, "message": "unauthorized", "data": nil,

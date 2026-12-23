@@ -79,3 +79,40 @@ func TestOriginAllowed(t *testing.T) {
 		t.Fatal("non-whitelisted origin must be rejected")
 	}
 }
+
+// dev 模式不再等于不设防：未显式配置 token 时回落到固定开发令牌。
+func TestDevModeRequiresAuthByDefault(t *testing.T) {
+	t.Setenv("MAILANG_DEV_AUTH", "")
+
+	cfg := &Config{Env: "dev"}
+	if !cfg.RequireAuth() {
+		t.Fatal("dev must require auth by default")
+	}
+	if got := cfg.EffectiveToken(); got != DevAuthToken {
+		t.Fatalf("effective token = %q, want the dev fallback", got)
+	}
+
+	cfg.AuthToken = "explicit-token-value"
+	if got := cfg.EffectiveToken(); got != "explicit-token-value" {
+		t.Fatalf("explicit token must win, got %q", got)
+	}
+}
+
+func TestDevAuthCanBeDisabledExplicitly(t *testing.T) {
+	t.Setenv("MAILANG_DEV_AUTH", "off")
+
+	cfg := &Config{Env: "dev"}
+	if cfg.RequireAuth() {
+		t.Fatal("MAILANG_DEV_AUTH=off must disable auth in dev")
+	}
+}
+
+func TestProductionNeverFallsBackToDevToken(t *testing.T) {
+	cfg := &Config{Env: "prod"}
+	if !cfg.RequireAuth() {
+		t.Fatal("prod must always require auth")
+	}
+	if got := cfg.EffectiveToken(); got != "" {
+		t.Fatalf("prod must not fall back to the dev token, got %q", got)
+	}
+}

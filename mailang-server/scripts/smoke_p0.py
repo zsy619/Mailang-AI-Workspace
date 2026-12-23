@@ -6,15 +6,20 @@
 """
 
 import json
+import os
 import urllib.request
 
 BASE = "http://127.0.0.1:8787/api/v1"
+# dev 模式同样强制鉴权；后端未显式配置时使用固定开发令牌。
+AUTH = os.environ.get("MAILANG_AUTH_TOKEN", "mailang-dev-token")
+HEADERS = {"Content-Type": "application/json", "Authorization": f"Bearer {AUTH}"}
+SSE_HEADERS = {**HEADERS, "Accept": "text/event-stream"}
 
 
 def call(method, path, body=None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
-        BASE + path, data=data, method=method, headers={"Content-Type": "application/json"}
+        BASE + path, data=data, method=method, headers=HEADERS
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read())["data"]
@@ -28,7 +33,7 @@ def stream(conv_id, content, model_config_id=None):
         BASE + f"/conversations/{conv_id}/messages/stream",
         data=json.dumps(payload).encode(),
         method="POST",
-        headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+        headers=SSE_HEADERS,
     )
     text, events, status = "", {}, None
     message_id = None
@@ -53,9 +58,16 @@ def stream(conv_id, content, model_config_id=None):
 
 
 print("== 1. SSE 流式完整性 ==")
-convs = call("GET", "/conversations?limit=1")["items"]
-conv = convs[0]
-text, events, status, message_id = stream(conv["id"], "冒烟测试：请给一段带代码块的回答")
+# 自己建一条会话并用演示模型，而不是复用「最近一条会话」——
+# 最近一条可能绑着外部供应商（如账户欠费的 Qwen），失败原因与被测代码无关。
+bots = call("GET", "/bots")["items"]
+bot = bots[0]
+configs = call("GET", "/model-configs")
+demo = next((c for c in configs if c.get("category", "chat") == "chat" and not c["api_key_set"]), None)
+if demo is None:
+    demo = next(c for c in configs if c.get("category", "chat") == "chat")
+conv = call("POST", "/conversations", {"bot_id": bot["id"]})
+text, events, status, message_id = stream(conv["id"], "冒烟测试：请给一段带代码块的回答", demo["id"])
 print("events:", events)
 print("status:", status, "| chars:", len(text))
 assert status == "completed", status

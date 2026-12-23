@@ -112,3 +112,31 @@ func TestBearerAuthRejectsWrongToken(t *testing.T) {
 		})
 	}
 }
+
+// F-08：安全响应头必须在所有响应上出现，且不依赖 nginx。
+func TestSecurityHeadersPresent(t *testing.T) {
+	engine := route.NewEngine(hertzconfig.NewOptions(nil))
+	engine.Use(securityHeaders())
+	engine.GET("/ping", func(_ context.Context, c *app.RequestContext) {
+		c.String(http.StatusOK, "pong")
+	})
+
+	ctx := engine.NewContext()
+	req := protocol.NewRequest(http.MethodGet, "/ping", nil)
+	req.CopyTo(&ctx.Request)
+	engine.ServeHTTP(context.Background(), ctx)
+
+	want := map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"X-Frame-Options":        "SAMEORIGIN",
+		"Referrer-Policy":        "strict-origin-when-cross-origin",
+	}
+	for header, value := range want {
+		if got := string(ctx.Response.Header.Peek(header)); got != value {
+			t.Fatalf("%s = %q, want %q", header, got, value)
+		}
+	}
+	if got := string(ctx.Response.Header.Peek("Permissions-Policy")); got == "" {
+		t.Fatal("Permissions-Policy should be set")
+	}
+}
