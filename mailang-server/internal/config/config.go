@@ -37,6 +37,8 @@ type Config struct {
 	DBDSN          string
 	SecretKey      string
 	AllowedOrigins []string
+	// RateLimit 取值 on/off：压测或基准测试可关。
+	RateLimit string
 }
 
 // IsProduction 判断是否处于需要强安全约束的环境。
@@ -85,6 +87,7 @@ func Load() *Config {
 		DBDSN:          env("MAILANG_DB_DSN", "./data/mailang.db"),
 		SecretKey:      env("MAILANG_SECRET_KEY", DefaultSecretKey),
 		AllowedOrigins: splitList(env("MAILANG_ALLOWED_ORIGINS", "")),
+		RateLimit:      env("MAILANG_RATE_LIMIT", "on"),
 	}
 	if cfg.DBDriver == "postgres" || cfg.DBDriver == "postgresql" {
 		cfg.DBDriver = "postgres"

@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/mailang/mailang-server/internal/config"
+	"github.com/mailang/mailang-server/internal/modules/bootstrap"
 	"github.com/mailang/mailang-server/internal/modules/bot"
 	"github.com/mailang/mailang-server/internal/modules/chat"
 	"github.com/mailang/mailang-server/internal/modules/conversation"
@@ -64,6 +65,13 @@ func New(deps Deps) *server.Hertz {
 	chatSvc.SetRunStore(chat.NewGormRunStore(deps.DB))
 
 	api := h.Group("/api/v1")
+	// F-04 限流：生成接口单独一档（直接消耗供应商额度，最贵）。
+	// 用 MAILANG_RATE_LIMIT=off 可在压测或基准测试时关闭。
+	if !strings.EqualFold(deps.Config.RateLimit, "off") {
+		general, generation := newLimiters()
+		api.Use(rateLimit(general, generation))
+	}
+
 	// dev 模式同样强制鉴权（未显式配置时回落到固定开发令牌），
 	// 避免本机服务暴露到局域网后变成全量开放接口。
 	if token := deps.Config.EffectiveToken(); deps.Config.RequireAuth() && token != "" {
@@ -79,6 +87,15 @@ func New(deps Deps) *server.Hertz {
 	conversation.NewHandler(convSvc, wsSvc, identitySvc).Register(api)
 	skill.NewHandler(skillSvc).Register(api)
 	chat.NewHandler(chatSvc, wsSvc).Register(api)
+	bootstrap.NewHandler(&bootstrap.Deps{
+		Users:      identitySvc,
+		Workspaces: wsSvc,
+		Bots:       botSvc,
+		Convs:      convSvc,
+		Configs:    modelSvc,
+		Skills:     skillSvc,
+		Version:    "0.1.0",
+	}).Register(api)
 
 	return h
 }

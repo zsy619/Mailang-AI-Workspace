@@ -319,3 +319,69 @@ Vite 进程环境                       → VITE_DEV_TOKEN=mailang-dev-token
 `smoke_p0.py` 原先取「最近一条会话」做流式测试，而最近一条可能绑着外部供应商
 （本轮就撞上账户欠费的 Qwen，`status: failed`）。改为**自建会话 + 选演示模型**，
 并在结束时清理。重跑结果：168 个 delta、流式 504 字 = 落库 504 字、软删除快照可读。
+
+---
+
+## 10. D-01 版本化迁移 + D-02 WAL + F-04 限流
+
+### D-02：SQLite 开 WAL（并校验真的开了）
+
+默认 rollback journal 模式下，只要有一个写事务在跑，读请求就会拿到 `database is locked`——
+一个同时有多个 SSE 流写入的工作台必然踩到。
+
+DSN 注入 `journal_mode=WAL` / `busy_timeout=5000` / `synchronous=NORMAL` / `foreign_keys=ON`，
+连接后再**读回来校验**：如果库被其他工具以别的模式创建过，会显式切换并报错，
+而不是「以为开了」。
+
+**踩到的 bug**：第一版用 `strings.ReplaceAll(p, " ", "(")` 处理 `"journal_mode = WAL"`，
+生成出 `_pragma=journal_mode(=(WAL)`，SQLite 直接语法错误。`TestWithSQLitePragmasPreservesUserParams`
+断言 DSN 内容时立刻暴露。
+
+### D-01：版本化迁移
+
+之前每次启动都跑 `AutoMigrate`：代码里加个字段就隐式改表，无法审计，多实例启动可能互相踩。
+
+现在：
+
+| 版本 | 内容 |
+| --- | --- |
+| 1 | 初始 schema（Gorm 声明式，幂等） |
+| 2 | 热路径索引：`idx_conv_ws_last`、`idx_msg_conv_created`（含 id 支持复合游标）、`idx_msg_status`、`idx_part_msg_order`、`idx_run_status` |
+
+`schema_migrations` 记录已应用版本，按序执行、事务包裹。**已有部署的类型是「表都在、但
+schema_migrations 为空」，所以版本 1 必须幂等** —— 测试 `TestMigrateIsIdempotent` 与
+`TestMigrateAppliesOnlyNewVersions` 覆盖这两种情况（新建库 / 老库升级）。
+
+真实库实测：`schema_migrations` 里 1、2 两条，原有数据保留。
+
+### F-04：令牌桶限流
+
+| 档位 | 速率 | 突发 | 适用 |
+| --- | --- | --- | --- |
+| 普通 | 60 次/分 | 20 | Bot/会话/设置等读接口 |
+| 生成 | 30 次/分 | 5 | `/messages`、`/messages/stream` |
+
+按客户端 IP 计数（`X-Forwarded-For` 首跳优先，适配 nginx）。超限返回 429 + `Retry-After` +
+业务码 `42901`。`MAILANG_RATE_LIMIT=off` 可关。
+
+**阈值是调过的**：最初生成档设 10 次/分、突发 3，实测「连发 4 条消息就会被拦」——
+对正常对话（追问密集）太严。改为 30/5：正常对话约 10 条/分钟，仍有 3 倍余量，
+同时能拦住脚本刷额度。
+
+### 进程级实测
+
+```
+普通接口 25 连击     → 200×20 然后 429×5（突发 20 正确）
+生成接口连击         → 200×4~5 然后 429
+429 响应            → Retry-After: 1，{"code":42901,"message":"请求过于频繁，请稍后再试"}
+PRAGMA journal_mode → wal
+schema_migrations   → 1:initial_schema, 2:indexes_for_hot_paths
+首页并发 5 个接口     → 全 200（不会被误伤）
+```
+
+### 一个值得记下的验证教训
+
+第一次进程级验证显示「25 连击全 200」，看起来像限流没生效。
+实际原因是**先启动了旧二进制、后 go build 覆盖文件**，端口被旧进程占着，
+新代码根本没跑起来。改成分步：先 kill、再 build、再启动、再测，结果才正确。
+单测当时是绿的 —— 说明**单测绿不代表部署态正确**，两者都要跑。

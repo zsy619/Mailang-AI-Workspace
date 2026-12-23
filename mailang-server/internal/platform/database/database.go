@@ -14,13 +14,7 @@ import (
 	"gorm.io/gorm/logger"
 
 	"github.com/mailang/mailang-server/internal/config"
-	botmod "github.com/mailang/mailang-server/internal/modules/bot"
-	chatmod "github.com/mailang/mailang-server/internal/modules/chat"
 	convmod "github.com/mailang/mailang-server/internal/modules/conversation"
-	idmod "github.com/mailang/mailang-server/internal/modules/identity"
-	modelmod "github.com/mailang/mailang-server/internal/modules/models"
-	skillmod "github.com/mailang/mailang-server/internal/modules/skill"
-	wsmod "github.com/mailang/mailang-server/internal/modules/workspace"
 )
 
 // Open connects to the configured database and runs versioned-in-code
@@ -37,7 +31,8 @@ func Open(cfg *config.Config) (*gorm.DB, error) {
 				return nil, fmt.Errorf("create data dir: %w", err)
 			}
 		}
-		dialector = sqlite.Open(cfg.DBDSN)
+		// D-02：SQLite 必须开 WAL，否则「一个写 + 一个读」就会拿到 database is locked。
+		dialector = sqlite.Open(WithSQLitePragmas(cfg.DBDSN))
 	}
 
 	logMode := logger.Warn
@@ -52,28 +47,20 @@ func Open(cfg *config.Config) (*gorm.DB, error) {
 		return nil, fmt.Errorf("connect database: %w", err)
 	}
 	assignUUIDs(db)
+
+	if cfg.DBDriver != "postgres" {
+		// DSN 里的 pragma 是尽力而为：如果库被其他工具以 rollback 模式创建过，
+		// 这里会显式校正并在失败时给出可诊断的错误，而不是静默降级。
+		if err := ApplyPragmas(db); err != nil {
+			return nil, fmt.Errorf("apply sqlite pragmas: %w", err)
+		}
+	}
+
+	// D-01：版本化迁移（之前是每次启动 AutoMigrate，会隐式改表）。
 	if err := Migrate(db); err != nil {
 		return nil, err
 	}
 	return db, nil
-}
-
-func Migrate(db *gorm.DB) error {
-	return db.AutoMigrate(
-		&idmod.User{},
-		&wsmod.Workspace{},
-		&wsmod.Member{},
-		&modelmod.Provider{},
-		&modelmod.Model{},
-		&modelmod.ModelConfig{},
-		&botmod.Bot{},
-		&convmod.Conversation{},
-		&convmod.Message{},
-		&convmod.MessagePart{},
-		&skillmod.Skill{},
-		// ai_run：跨实例取消通道（详见 chat/runstore.go）
-		&chatmod.Run{},
-	)
 }
 
 // EnsureDir is exported for the worker binary's convenience.

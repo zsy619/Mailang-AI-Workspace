@@ -2,7 +2,7 @@
 
 > 本文件由两份各 100 条的清单**合并去重**而来：保留 `A-01 / B-01 / C-01` 的分区编号（可读性更好），
 > 把另一份按 01–100 顺序编号的条目并入对应分区，重号条目只保留一条并注明来源。
-> **去重后共 132 条**（原始 200 条中重叠 68 条），其中 **已修 20 条**。
+> **去重后共 132 条**（原始 200 条中重叠 68 条），其中 **已修 23 条**。
 >
 > 编号规则：分区字母 + 两位序号。新增条目不重排旧号，避免历史引用失效。
 > severity：**P0** 正确性·安全·丢数据 / **P1** 性能·体验 / **P2** 工程化·规范。
@@ -70,8 +70,8 @@
 
 ## D. 数据库与查询性能（15）
 
-- [ ] **D-01 · P0** 生产环境跑 AutoMigrate —— 每次启动自动改表；应改版本化迁移（`migrations/` 已规划），prod 关闭自动迁移。（原 11 并入本条）
-- [ ] **D-02 · P0** SQLite 未开 WAL —— 并发「写+读」会 `database is locked`；DSN 加 `_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)`。（原 12）
+- [x] **D-01 · P0** 生产环境跑 AutoMigrate —— ✅ 改为版本化迁移（`database/migrations.go`）：`schema_migrations` 记录已应用版本，按序执行、事务包裹、幂等。新增索引迁移（`idx_conv_ws_last` / `idx_msg_conv_created` / `idx_msg_status` / `idx_part_msg_order` / `idx_run_status`）。正真新增字段必须加一个版本，不会再因代码变化就隐式改表。
+- [x] **D-02 · P0** SQLite 未开 WAL —— ✅ DSN 注入 `journal_mode=WAL` / `busy_timeout=5000` / `synchronous=NORMAL` / `foreign_keys=ON`（`database/sqlite.go`），并在连接后**校验**实际模式，不是静默降级。回归：`TestSQLiteUsesWAL`。
 - [ ] **D-03 · P1** 无连接池参数 —— 未设 `MaxOpenConns/MaxIdleConns/ConnMaxLifetime`；PG 默认值在高并发下易打满。
 - [ ] **D-04 · P1** 搜索用 `LIKE '%q%'` —— 索引全废；会话/Bot 搜索改 FTS5（SQLite）或 `pg_trgm`（PG）。
 - [ ] **D-05 · P1** 排序表达式破索引 —— `ORDER BY pinned DESC, COALESCE(last_message_at, created_at) DESC`；改为写入时保证非空（并回填历史数据，原 09），或建表达式索引。
@@ -109,7 +109,7 @@
 - [x] **F-01 · P0** 默认无鉴权 —— `MAILANG_AUTH_TOKEN` 为空时全部接口开放。✅ 生产模式（`MAILANG_ENV=prod`）启动时强制校验：空 token 或短于 16 字符直接拒绝启动（`config.Validate`）。dev 保持零配置。
 - [x] **F-02 · P1** token 比较非常量时间 —— 原 `strings.TrimPrefix` 后 `!=`。✅ 改用 `subtle.ConstantTimeCompare`。回归：`router/cors_test.go` 覆盖正确/错误/前缀截断/无 scheme/缺失五种情况。
 - [x] **F-03 · P0** CORS 反射任意 Origin + credentials —— ✅ 改为白名单驱动（`MAILANG_ALLOWED_ORIGINS`）：白名单内才回显 Origin 并开启凭据；白名单外不发任何 CORS 头且预检返回 403；未配白名单（仅开发）时允许 `*` 但**绝不**发送凭据。回归：`router/cors_test.go`。
-- [ ] **F-04 · P1** 无速率限制 —— 聊天/测试连接/重命名都可被刷；按 IP + workspace 令牌桶。（原 45）
+- [x] **F-04 · P1** 无速率限制 —— ✅ 令牌桶限流（`platform/ratelimit`）：普通接口 60 次/分钟、突发 20；生成接口 30 次/分钟、突发 5（按 IP，兼容 `X-Forwarded-For`）；返回 429 + `Retry-After` + 业务码 42901。`MAILANG_RATE_LIMIT=off` 可关。回归：`ratelimit_test.go`（令牌桶 6 例）+ `router/ratelimit_test.go`（分档/重试头/客户端识别）。
 - [ ] **F-05 · P1** 单一全局 AES 密钥 —— 无法轮换，泄露即全量密钥失守；引入 `key_version` 与多密钥解密。（原 49）
 - [x] **F-06 · P0** 默认密钥兜底 —— `config.go` 与 compose 都有占位 secret。✅ 生产校验拒绝仓库自带占位值（`DefaultSecretKey`、`please-change-this-secret-in-production` 等）与短于 16 字符的密钥；compose 改为 `:?` 必填，未提供则连容器都起不来。
 - [ ] **F-07 · P1** token 存 localStorage —— 任何 XSS 都能读；改 HttpOnly Cookie + CSRF token，或至少短期内存态 + 刷新令牌。
@@ -179,17 +179,17 @@
 | --- | --- |
 | 来源 | 清单甲（`A-01` 编号体系，96 条实体项）+ 清单乙（`01–100` 顺序编号） |
 | 去重 | 68 条重叠（N+1、软删除、history 裁剪、心跳、重试、CORS、虚拟列表、测试/lint 等） |
-| 结果 | **132 条唯一项**，已修 20 条 |
+| 结果 | **132 条唯一项**，已修 23 条 |
 | 编号策略 | 保留甲的分区编号；乙的条目并入对应分区并标注「（原 xx）」；新增条目续号，不重排旧号 |
-| 已修条目 | A-01 A-02 A-03 A-04 A-05 A-06 A-09 A-18 · B-01 B-04 · C-03 C-09 · E-03 E-04 · F-01 F-02 F-03 F-06 F-08 · G-15 |
+| 已修条目 | A-01 A-02 A-03 A-04 A-05 A-06 A-09 A-18 · B-01 B-04 · C-03 C-09 · D-01 D-02 · E-03 E-04 · F-01 F-02 F-03 F-04 F-06 F-08 · G-15 |
 
 ## 建议修复顺序
 
 | 顺序 | 条目 | 理由 |
 | --- | --- | --- |
-| — | ~~B-01 / C-03 / C-09 / A-04 / A-05 / A-06 / E-03 / B-04 / A-03 / A-18 / F-01 / F-02 / F-03 / F-06 / F-08~~ | 已完成 |
-| 1 | **D-01 / D-02** 迁移与 WAL | 生产稳定性底座 |
-| 2 | **F-04 / F-05** 限流与密钥轮换 | 安全底线剩下两项 |
+| — | ~~B-01 / C-03 / C-09 / A-04 / A-05 / A-06 / E-03 / B-04 / A-03 / A-18 / D-01 / D-02 / F-01 / F-02 / F-03 / F-04 / F-06 / F-08~~ | 已完成 |
+| 1 | **F-05** 密钥轮换 | 安全底线只剩这一项 |
+| 2 | **B-02 / B-05** 心跳与取消收尾 | 反代下才会暴露，越晚越贵 |
 | 4 | **B-02 / B-05** 心跳与取消收尾 | 反代下才会暴露，越晚越贵 |
 | 5 | **G-01 / G-02** 流式渲染 | 直接决定「打字机」顺不顺 |
 | 6 | **G-09 / G-08** 前端测试与 lint | 后续所有前端改动的安全网 |
