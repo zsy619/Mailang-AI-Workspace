@@ -48,11 +48,17 @@ make dev-web      # 终端 B → http://localhost:5173
 ### Docker 一键部署
 
 ```bash
-cp .env.example .env          # 修改 MAILANG_SECRET_KEY
-make up                       # PostgreSQL + 后端 + Nginx 前端 → http://localhost:8080
+# 生产模式会校验安全配置，密钥/token 必须显式提供（未提供则拒绝启动）
+export MAILANG_SECRET_KEY=$(openssl rand -hex 24)
+export MAILANG_AUTH_TOKEN=$(openssl rand -hex 24)
+export MAILANG_ALLOWED_ORIGINS=http://localhost:8080   # 你的实际访问域名
+
+make up          # PostgreSQL + 后端 + Nginx 前端 → http://localhost:8080
 make logs
 make down
 ```
+
+开启鉴权后，前端需要携带 token：在浏览器控制台执行 `localStorage.setItem('mailang_token', '<你的 MAILANG_AUTH_TOKEN>')`，或由网关统一注入请求头。
 
 ---
 
@@ -140,8 +146,9 @@ make reset-db      # 删除本地 SQLite，重启后重建演示数据
 | `MAILANG_HTTP_ADDR` | `:8787` | 监听地址 |
 | `MAILANG_DB_DRIVER` | `sqlite` | `sqlite` 或 `postgres` |
 | `MAILANG_DB_DSN` | `./data/mailang.db` | SQLite 路径或 PG 连接串 |
-| `MAILANG_SECRET_KEY` | dev 占位值 | **生产必须替换**，用于加密 API Key |
-| `MAILANG_AUTH_TOKEN` | 空 | 设置后所有 `/api/v1/*` 需要 `Authorization: Bearer <token>` |
+| `MAILANG_SECRET_KEY` | dev 占位值 | **生产必须替换**（≥16 字符），用于加密 API Key；沿用默认值会拒绝启动 |
+| `MAILANG_AUTH_TOKEN` | 空 | 设置后所有 `/api/v1/*` 需要 `Authorization: Bearer <token>`；生产必须设置 |
+| `MAILANG_ALLOWED_ORIGINS` | 空 | 逗号分隔的 CORS 白名单；留空仅开发可用（允许跨域但不发送凭据），生产禁止 `*` |
 | `VITE_API_BASE` | `/api/v1` | 前端请求前缀（开发态由 Vite proxy 转发） |
 
 ---

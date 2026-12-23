@@ -177,3 +177,76 @@ MAILANG_HTTP_ADDR=:8790 ./bin/mailang-server &   # 然后 kill -TERM，观察优
 ```bash
 cd mailang-server && go test ./internal/modules/chat/ -run Cancel -v
 ```
+
+---
+
+## 8. A-03 + 安全三件套（F-01 / F-02 / F-03 / F-06）
+
+### A-03 工作空间统计 N+1
+
+`ToDTO` 每个空间触发 3 次 COUNT（Bot / 会话 / 成员），列表页 N 个空间即 3N 次。新增 `ToDTOs`：
+三项计数各用一条 `GROUP BY`（`workspace/service.go`，配 `bot.CountsByWorkspace` 与
+`conversation.CountsByWorkspace` 两个批量方法）。
+
+回归：`workspace/counts_test.go` 断言批量结果与逐个 `ToDTO` **完全一致**（含 0 值空间）。
+
+### 安全：启动即校验，而不是启动后打警告
+
+`config.Validate()` 在**连接数据库之前**执行，`MAILANG_ENV=prod` 下任一项不满足即拒绝启动：
+
+| 规则 | 理由 |
+| --- | --- |
+| `MAILANG_AUTH_TOKEN` 必须非空且 ≥16 字符 | 为空等于所有接口完全开放 |
+| `MAILANG_SECRET_KEY` 不得为仓库占位值，且 ≥16 字符 | 沿用默认值等于 API Key 明文存储 |
+| `MAILANG_ALLOWED_ORIGINS` 不得含 `*` | 反射 Origin + 凭据是 CSRF 面 |
+
+进程级实测（4 种不安全配置全部被拒）：
+
+```
+MAILANG_ENV=prod                        → 生产环境必须设置 MAILANG_AUTH_TOKEN
+MAILANG_ENV=prod + 默认密钥              → 不能使用仓库自带的默认 MAILANG_SECRET_KEY
+MAILANG_ENV=prod + token=short          → MAILANG_AUTH_TOKEN 至少需要 16 个字符
+MAILANG_ENV=prod + ALLOWED_ORIGINS='*'  → 不能包含 *，请列出具体来源
+```
+
+dev 模式（默认 `MAILANG_ENV=dev`）不受影响，仍是零配置启动。
+
+### CORS：从「反射 + 凭据」改为白名单驱动
+
+| 场景 | Allow-Origin | Allow-Credentials |
+| --- | --- | --- |
+| 白名单内来源 | 回显该来源 | `true` |
+| 白名单外来源 | 无（预检 403） | 无 |
+| 未配白名单（仅开发） | `*` | **无** |
+
+最后一列是本轮实测抓到的问题：首版实现里 `OriginAllowed` 在白名单为空时返回 `true`，
+于是开发模式仍走了「白名单命中」分支并发出凭据——等于漏洞没关。已修正为「凭据仅在配置了白名单时发送」，
+并由 `router/cors_test.go` 固化（`TestCORSWithoutAllowlistNeverSendsCredentials`）。
+
+### F-02 常量时间比较
+
+`bearerAuth` 改用 `subtle.ConstantTimeCompare`；测试覆盖正确 / 错误 / 前缀截断 / 无 scheme / 缺失五种输入。
+
+### 部署侧连带改动
+
+`deployments/docker-compose.yml` 里的密钥与 token 改为 `${VAR:?提示}` 必填——
+未提供时 `docker compose config` 阶段就报错，不会起一个「能跑但不设防」的容器：
+
+```bash
+export MAILANG_SECRET_KEY=$(openssl rand -hex 24)
+export MAILANG_AUTH_TOKEN=$(openssl rand -hex 24)
+export MAILANG_ALLOWED_ORIGINS=http://localhost:8080
+make up
+```
+
+### 验证
+
+```bash
+cd mailang-server && go test ./internal/config/ ./internal/router/ ./internal/modules/workspace/ -v
+```
+
+| 包 | 结果 |
+| --- | --- |
+| `internal/config` | 7 个测试全绿（校验规则 + Origin 白名单匹配） |
+| `internal/router` | 3 个测试全绿（CORS 三场景 + 鉴权五种输入） |
+| `internal/modules/workspace` | 批量计数与逐个查询一致 |

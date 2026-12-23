@@ -4,6 +4,7 @@ package router
 
 import (
 	"context"
+	"crypto/subtle"
 	"fmt"
 	"net/http"
 	"strings"
@@ -38,7 +39,7 @@ func New(deps Deps) *server.Hertz {
 		server.WithMaxRequestBodySize(1<<20),
 	)
 
-	h.Use(cors())
+	h.Use(cors(deps.Config))
 
 	h.GET("/healthz", func(ctx context.Context, c *app.RequestContext) {
 		c.JSON(http.StatusOK, map[string]any{
@@ -137,15 +138,38 @@ func pingMediaProvider(ctx context.Context, r *models.Resolved) error {
 	return nil
 }
 
-func cors() app.HandlerFunc {
+func cors(cfg *config.Config) app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
 		origin := string(c.GetHeader("Origin"))
-		if origin == "" {
-			origin = "*"
+		restricted := len(cfg.AllowedOrigins) > 0
+		allowed := origin != "" && cfg.OriginAllowed(origin)
+
+		switch {
+		case restricted && allowed:
+			c.Response.Header.Set("Access-Control-Allow-Origin", origin)
+			c.Response.Header.Set("Vary", "Origin")
+			// 凭据只对显式白名单内的来源开放。
+			c.Response.Header.Set("Access-Control-Allow-Credentials", "true")
+		case restricted:
+			// 来源不在白名单：不发任何 CORS 头，由浏览器同源策略拦截。
+		case origin != "":
+			// 开发模式（未配白名单）：允许跨域，但绝不发凭据——
+			// 反射 Origin + 凭据是典型的 CSRF 面，且此时没有实际收益。
+			c.Response.Header.Set("Access-Control-Allow-Origin", "*")
+			c.Response.Header.Set("Vary", "Origin")
 		}
-		c.Response.Header.Set("Access-Control-Allow-Origin", origin)
-		c.Response.Header.Set("Vary", "Origin")
-		c.Response.Header.Set("Access-Control-Allow-Credentials", "true")
+
+		// 只有白名单内的来源才可能真正发起跨域请求，因此 Methods/Headers 也只对它有意义。
+		if restricted && !allowed {
+			// 不发任何 CORS 头，由浏览器同源策略拦截。
+			if string(c.Method()) == http.MethodOptions {
+				c.AbortWithStatus(http.StatusForbidden)
+				return
+			}
+			c.Next(ctx)
+			return
+		}
+
 		c.Response.Header.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		c.Response.Header.Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept, X-Workspace-Id")
 		c.Response.Header.Set("Access-Control-Max-Age", "86400")
@@ -158,9 +182,12 @@ func cors() app.HandlerFunc {
 }
 
 func bearerAuth(token string) app.HandlerFunc {
+	want := []byte(token)
 	return func(ctx context.Context, c *app.RequestContext) {
 		header := string(c.GetHeader("Authorization"))
-		if !strings.HasPrefix(header, "Bearer ") || strings.TrimPrefix(header, "Bearer ") != token {
+		got := strings.TrimPrefix(header, "Bearer ")
+		// 常量时间比较，避免按字节泄露 token 前缀。
+		if !strings.HasPrefix(header, "Bearer ") || subtle.ConstantTimeCompare([]byte(got), want) != 1 {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, map[string]any{
 				"code": 40101, "message": "unauthorized", "data": nil,
 			})

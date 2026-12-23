@@ -40,6 +40,11 @@ type Counter interface {
 	CountByWorkspace(ctx context.Context, workspaceID string) (int64, error)
 }
 
+// BatchCounter 是可选的批量能力：实现后列表接口不再逐个空间查计数。
+type BatchCounter interface {
+	CountsByWorkspace(ctx context.Context, workspaceIDs []string) (map[string]int64, error)
+}
+
 type Service struct {
 	db *gorm.DB
 }
@@ -84,15 +89,10 @@ func (s *Service) List(ctx context.Context) ([]Workspace, error) {
 	return items, nil
 }
 
+// ToDTO 仍按单个工作空间统计（共 3 次 COUNT）。列表场景请改用 ToDTOs，
+// 否则 N 个空间会产生 3N 次查询（/session 与 /spaces 每次导航都会触发）。
 func (s *Service) ToDTO(ctx context.Context, w *Workspace, bots, conversations Counter) DTO {
-	dto := DTO{
-		ID:          w.ID,
-		Name:        w.Name,
-		Description: w.Description,
-		OwnerID:     w.OwnerID,
-		CreatedAt:   w.CreatedAt.UTC().Format(time.RFC3339),
-		UpdatedAt:   w.UpdatedAt.UTC().Format(time.RFC3339),
-	}
+	dto := baseDTO(w)
 	if bots != nil {
 		dto.BotCount, _ = bots.CountByWorkspace(ctx, w.ID)
 	}
@@ -101,6 +101,103 @@ func (s *Service) ToDTO(ctx context.Context, w *Workspace, bots, conversations C
 	}
 	dto.MemberCount, _ = s.CountMembers(ctx, w.ID)
 	return dto
+}
+
+// baseDTO 不触发任何查询。
+func baseDTO(w *Workspace) DTO {
+	return DTO{
+		ID:          w.ID,
+		Name:        w.Name,
+		Description: w.Description,
+		OwnerID:     w.OwnerID,
+		CreatedAt:   w.CreatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt:   w.UpdatedAt.UTC().Format(time.RFC3339),
+	}
+}
+
+// Stats 汇总单个空间的计数。
+type Stats struct {
+	Bots          int64
+	Conversations int64
+	Members       int64
+}
+
+// ToDTOs 批量富化：Bot 数、会话数、成员数各只用一条 GROUP BY。
+//
+// 原来每个空间 3 次 COUNT；列表页 N 个空间就是 3N 次。
+func (s *Service) ToDTOs(ctx context.Context, items []Workspace, bots, conversations Counter) []DTO {
+	out := make([]DTO, 0, len(items))
+	if len(items) == 0 {
+		return out
+	}
+
+	ids := make([]string, 0, len(items))
+	for i := range items {
+		ids = append(ids, items[i].ID)
+	}
+
+	stats := make(map[string]Stats, len(items))
+	if bots != nil {
+		if m, ok := bots.(BatchCounter); ok {
+			if counts, err := m.CountsByWorkspace(ctx, ids); err == nil {
+				for id, n := range counts {
+					st := stats[id]
+					st.Bots = n
+					stats[id] = st
+				}
+			}
+		}
+	}
+	if conversations != nil {
+		if m, ok := conversations.(BatchCounter); ok {
+			if counts, err := m.CountsByWorkspace(ctx, ids); err == nil {
+				for id, n := range counts {
+					st := stats[id]
+					st.Conversations = n
+					stats[id] = st
+				}
+			}
+		}
+	}
+	if counts, err := s.countMembersByWorkspace(ctx, ids); err == nil {
+		for id, n := range counts {
+			st := stats[id]
+			st.Members = n
+			stats[id] = st
+		}
+	}
+
+	for i := range items {
+		dto := baseDTO(&items[i])
+		st := stats[items[i].ID]
+		dto.BotCount = st.Bots
+		dto.ConversationCount = st.Conversations
+		dto.MemberCount = st.Members
+		out = append(out, dto)
+	}
+	return out
+}
+
+func (s *Service) countMembersByWorkspace(ctx context.Context, ids []string) (map[string]int64, error) {
+	out := make(map[string]int64, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var rows []struct {
+		WorkspaceID string
+		Total       int64
+	}
+	if err := s.db.WithContext(ctx).Model(&Member{}).
+		Select("workspace_id, COUNT(*) AS total").
+		Where("workspace_id IN ?", ids).
+		Group("workspace_id").
+		Scan(&rows).Error; err != nil {
+		return nil, apperr.Wrap(err, "count workspace members")
+	}
+	for _, r := range rows {
+		out[r.WorkspaceID] = r.Total
+	}
+	return out, nil
 }
 
 func (s *Service) CountMembers(ctx context.Context, workspaceID string) (int64, error) {

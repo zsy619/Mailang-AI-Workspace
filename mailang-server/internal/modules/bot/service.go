@@ -306,6 +306,29 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
+// CountsByWorkspace 实现 workspace.BatchCounter：一次 GROUP BY 取代逐空间 COUNT。
+func (s *Service) CountsByWorkspace(ctx context.Context, workspaceIDs []string) (map[string]int64, error) {
+	out := make(map[string]int64, len(workspaceIDs))
+	if len(workspaceIDs) == 0 {
+		return out, nil
+	}
+	var rows []struct {
+		WorkspaceID string
+		Total       int64
+	}
+	if err := s.db.WithContext(ctx).Model(&Bot{}).
+		Select("workspace_id, COUNT(*) AS total").
+		Where("workspace_id IN ?", workspaceIDs).
+		Group("workspace_id").
+		Scan(&rows).Error; err != nil {
+		return nil, apperr.Wrap(err, "count bots by workspace")
+	}
+	for _, r := range rows {
+		out[r.WorkspaceID] = r.Total
+	}
+	return out, nil
+}
+
 // CountByWorkspace implements workspace.Counter.
 func (s *Service) CountByWorkspace(ctx context.Context, workspaceID string) (int64, error) {
 	var n int64

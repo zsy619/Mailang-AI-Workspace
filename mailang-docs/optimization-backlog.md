@@ -2,7 +2,7 @@
 
 > 本文件由两份各 100 条的清单**合并去重**而来：保留 `A-01 / B-01 / C-01` 的分区编号（可读性更好），
 > 把另一份按 01–100 顺序编号的条目并入对应分区，重号条目只保留一条并注明来源。
-> **去重后共 132 条**（原始 200 条中重叠 68 条），其中 **已修 13 条**。
+> **去重后共 132 条**（原始 200 条中重叠 68 条），其中 **已修 18 条**。
 >
 > 编号规则：分区字母 + 两位序号。新增条目不重排旧号，避免历史引用失效。
 > severity：**P0** 正确性·安全·丢数据 / **P1** 性能·体验 / **P2** 工程化·规范。
@@ -16,7 +16,7 @@
 
 - [x] **A-01 · P0** 会话列表 N+1 —— 原 `conversation/service.go` 每行额外 `bots.Get` + `COUNT`。✅ 已改为 `GetMany` 批量取 Bot + `messageCounts` 一次 `GROUP BY`（`conversation/service.go:183`）。
 - [x] **A-02 · P0** Bot 列表 N+1 —— 原 `bot/service.go` `toDTO` 每 Bot 查 `GetConfig` + `CountByBot`。✅ 已改为 `DisplayNames` 批量 + `CountsByBot` 聚合（`bot/service.go:187`）。
-- [ ] **A-03 · P1** 工作空间统计 N+1 —— `workspace/service.go` `ToDTO` 每次两发 COUNT；`/session` 与 `/spaces` 每次导航都触发。
+- [x] **A-03 · P1** 工作空间统计 N+1 —— 原 `ToDTO` 每个空间 3 次 COUNT（Bot / 会话 / 成员），`/workspaces` 列表页 N 个空间即 3N 次。✅ 新增 `ToDTOs` 批量富化：三项计数各用一条 `GROUP BY`（`workspace/service.go`、`bot.CountsByWorkspace`、`conversation.CountsByWorkspace`）。回归：`workspace/counts_test.go` 断言批量结果与逐个查询完全一致。
 - [x] **A-04 · P0** Bot 是硬删除 —— 原 `bot/service.go:215` 直接 `Delete`，历史会话 `bot_name/avatar` 立刻变空，与契约「软删除」不符。✅ 已加 `gorm.DeletedAt`，并在会话创建时写入 `BotName/BotAvatar` 快照。
 - [x] **A-05 · P0** 历史把 `streaming` 也喂给模型 —— 崩溃残留的半截回答会被当上下文。✅ `History` 只取 `completed`。
 - [x] **A-06 · P0** 崩溃后消息永久 `streaming` —— ✅ 启动对账 `database.ReconcileInterrupted`（超时置 `failed`）。
@@ -106,12 +106,12 @@
 
 ## F. 安全（13）
 
-- [ ] **F-01 · P0** 默认无鉴权 —— `MAILANG_AUTH_TOKEN` 为空时全部接口开放；`prod` 下应强制存在，否则启动失败。（原 41）
-- [ ] **F-02 · P1** token 比较非常量时间 —— `strings.TrimPrefix` 后 `!=`；用 `subtle.ConstantTimeCompare`。（原 44）
-- [ ] **F-03 · P0** CORS 反射任意 Origin + credentials —— `router.go` `cors()`；改白名单（`MAILANG_ALLOWED_ORIGINS`）。（原 42）
+- [x] **F-01 · P0** 默认无鉴权 —— `MAILANG_AUTH_TOKEN` 为空时全部接口开放。✅ 生产模式（`MAILANG_ENV=prod`）启动时强制校验：空 token 或短于 16 字符直接拒绝启动（`config.Validate`）。dev 保持零配置。
+- [x] **F-02 · P1** token 比较非常量时间 —— 原 `strings.TrimPrefix` 后 `!=`。✅ 改用 `subtle.ConstantTimeCompare`。回归：`router/cors_test.go` 覆盖正确/错误/前缀截断/无 scheme/缺失五种情况。
+- [x] **F-03 · P0** CORS 反射任意 Origin + credentials —— ✅ 改为白名单驱动（`MAILANG_ALLOWED_ORIGINS`）：白名单内才回显 Origin 并开启凭据；白名单外不发任何 CORS 头且预检返回 403；未配白名单（仅开发）时允许 `*` 但**绝不**发送凭据。回归：`router/cors_test.go`。
 - [ ] **F-04 · P1** 无速率限制 —— 聊天/测试连接/重命名都可被刷；按 IP + workspace 令牌桶。（原 45）
 - [ ] **F-05 · P1** 单一全局 AES 密钥 —— 无法轮换，泄露即全量密钥失守；引入 `key_version` 与多密钥解密。（原 49）
-- [ ] **F-06 · P0** 默认密钥兜底 —— `config.go` 与 compose 都有占位 secret；prod 未设置应报错退出。（原 43）
+- [x] **F-06 · P0** 默认密钥兜底 —— `config.go` 与 compose 都有占位 secret。✅ 生产校验拒绝仓库自带占位值（`DefaultSecretKey`、`please-change-this-secret-in-production` 等）与短于 16 字符的密钥；compose 改为 `:?` 必填，未提供则连容器都起不来。
 - [ ] **F-07 · P1** token 存 localStorage —— 任何 XSS 都能读；改 HttpOnly Cookie + CSRF token，或至少短期内存态 + 刷新令牌。
 - [ ] **F-08 · P0** 无安全响应头 —— nginx 缺 CSP / X-Frame-Options / X-Content-Type-Options / Referrer-Policy / HSTS。（原 48）
 - [ ] **F-09 · P2** nginx 缺 `gzip_proxied any` —— API 的 JSON 未被压缩（静态资源已压）。（原 63）
@@ -179,24 +179,24 @@
 | --- | --- |
 | 来源 | 清单甲（`A-01` 编号体系，96 条实体项）+ 清单乙（`01–100` 顺序编号） |
 | 去重 | 68 条重叠（N+1、软删除、history 裁剪、心跳、重试、CORS、虚拟列表、测试/lint 等） |
-| 结果 | **132 条唯一项**，已修 13 条 |
+| 结果 | **132 条唯一项**，已修 18 条 |
 | 编号策略 | 保留甲的分区编号；乙的条目并入对应分区并标注「（原 xx）」；新增条目续号，不重排旧号 |
-| 已修条目 | A-01 A-02 A-04 A-05 A-06 A-09 · B-01 B-04 · C-03 C-09 · E-03 E-04 · G-15 |
+| 已修条目 | A-01 A-02 A-03 A-04 A-05 A-06 A-09 · B-01 B-04 · C-03 C-09 · E-03 E-04 · F-01 F-02 F-03 F-06 · G-15 |
 
 ## 建议修复顺序
 
 | 顺序 | 条目 | 理由 |
 | --- | --- | --- |
-| — | ~~B-01 / C-03 / C-09 / A-04 / A-05 / A-06 / E-03 / B-04~~ | 已完成 |
-| 1 | **F-01 / F-03 / F-06** 安全三件套 | 上线前必须关掉的三个默认口子 |
-| 2 | **A-18** 重新生成未校验归属 | 可越权删消息，成本极低 |
-| 3 | **D-01 / D-02** 迁移与 WAL | 生产稳定性底座 |
+| — | ~~B-01 / C-03 / C-09 / A-04 / A-05 / A-06 / E-03 / B-04 / A-03 / F-01 / F-02 / F-03 / F-06~~ | 已完成 |
+| 1 | **A-18** 重新生成未校验归属 | 可越权删消息，成本极低 |
+| 2 | **D-01 / D-02** 迁移与 WAL | 生产稳定性底座 |
+| 3 | **F-08** 安全响应头 | 与 F-01/03/06 配套，否则鉴权仍有漏口 |
 | 4 | **B-02 / B-05** 心跳与取消收尾 | 反代下才会暴露，越晚越贵 |
 | 5 | **G-01 / G-02** 流式渲染 | 直接决定「打字机」顺不顺 |
 | 6 | **G-09 / G-08** 前端测试与 lint | 后续所有前端改动的安全网 |
 | 7 | **H-04 / H-03 / H-09** 可读性与可访问性 | 低成本、立刻可感知 |
 | 8 | **E-05** OpenAPI | 消除前后端类型手抄与文档漂移的根因 |
-| 9 | **A-03 / G-05 / G-17** 剩余 N+1 与刷新粒度 | 数据一多就慢，改动小收益大 |
+| 9 | **G-05 / G-17** 侧栏刷新粒度 | 数据一多就慢，改动小收益大 |
 
 ## 验收入口
 

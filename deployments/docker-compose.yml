@@ -28,8 +28,10 @@ services:
       MAILANG_HTTP_ADDR: ':8787'
       MAILANG_DB_DRIVER: postgres
       MAILANG_DB_DSN: 'host=postgres user=mailang password=mailang dbname=mailang port=5432 sslmode=disable TimeZone=UTC'
-      MAILANG_SECRET_KEY: '${MAILANG_SECRET_KEY:-please-change-this-secret-in-production}'
-      MAILANG_AUTH_TOKEN: '${MAILANG_AUTH_TOKEN:-}'
+      MAILANG_SECRET_KEY: '${MAILANG_SECRET_KEY:?生产必须设置，openssl rand -hex 24}'
+      MAILANG_AUTH_TOKEN: '${MAILANG_AUTH_TOKEN:?生产必须设置，openssl rand -hex 24}'
+      # 逗号分隔的具体来源；不能含 *（生产校验会拒绝启动）
+      MAILANG_ALLOWED_ORIGINS: '${MAILANG_ALLOWED_ORIGINS:-http://localhost:8080}'
     depends_on:
       postgres:
         condition: service_healthy

@@ -77,10 +77,7 @@ func (h *Handler) list(ctx context.Context, c *app.RequestContext) {
 		response.Error(c, err)
 		return
 	}
-	out := make([]DTO, 0, len(items))
-	for i := range items {
-		out = append(out, h.svc.ToDTO(ctx, &items[i], h.bots, h.convs))
-	}
+	out := h.svc.ToDTOs(ctx, items, h.bots, h.convs)
 	response.OK(c, out)
 }
 

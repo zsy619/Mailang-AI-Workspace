@@ -20,6 +20,14 @@ import (
 func Run() error {
 	cfg := config.Load()
 
+	// 安全配置在连接数据库之前校验：配置不对就一步也不往下走。
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("配置校验失败: %w\n（本地开发请使用 MAILANG_ENV=dev；生产部署见 .env.example）", err)
+	}
+	if cfg.IsProduction() {
+		log.Printf("[mailang] 生产模式安全自检通过：%s", cfg.Describe())
+	}
+
 	cipher, err := security.NewCipher(cfg.SecretKey)
 	if err != nil {
 		return fmt.Errorf("init cipher: %w", err)
