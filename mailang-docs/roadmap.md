@@ -1,6 +1,6 @@
 # 麦浪 AI Workspace · 路线图
 
-> 100 条具体优化点、勾选状态与每轮落地范围见 [optimization-backlog.md](optimization-backlog.md)。
+> 优化清单（**132 条唯一项**，已修 12 条）与每轮落地范围见 [optimization-backlog.md](optimization-backlog.md)。这份清单由两份各 100 条的草案合并去重而成，是唯一的 backlog。
 > 本文件只保留阶段性目标，不重复条目。
 
 ## 已完成的一轮工程加固（v0.1.1）

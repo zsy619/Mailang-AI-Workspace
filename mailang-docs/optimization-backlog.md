@@ -1,165 +1,211 @@
-# 麦浪 AI Workspace · 优化 backlog（100 条）
+# 麦浪 AI Workspace · 优化清单（唯一版）
 
-> 来源：对仓库的逐文件只读审计（`mailang-server` 约 4.2k 行 / `mailang-web/src` 约 4.6k 行），每条带代码位置，可自行核验。
-> 图例：`P0` 正确性/安全，尽快；`P1` 明显影响体验或可维护性；`P2` 打磨。
-> 类型：【缺陷】【缺口】【加固】【性能】【工程】。
-> 勾选状态以 `git log` 为准，不在代码里「打勾了事」。
+> 本文件由两份各 100 条的清单**合并去重**而来：保留 `A-01 / B-01 / C-01` 的分区编号（可读性更好），
+> 把另一份按 01–100 顺序编号的条目并入对应分区，重号条目只保留一条并注明来源。
+> **去重后共 132 条**（原始 200 条中重叠 68 条），其中 **已修 12 条**。
+>
+> 编号规则：分区字母 + 两位序号。新增条目不重排旧号，避免历史引用失效。
+> severity：**P0** 正确性·安全·丢数据 / **P1** 性能·体验 / **P2** 工程化·规范。
+> 勾选只代表**代码里已落地**，不代表「计划做」。
 
-## 本轮已修（v0.1.1）
-
-| 条目 | 修复内容 | 回归测试 |
-| --- | --- | --- |
-| 01 / 03 | Bot 改为软删除（`gorm.DeletedAt`），会话保留并靠快照解释归属 | `bot/softdelete_test.go` |
-| 02 | 仅 Bot 完成软删除；会话/消息仍为硬删除 | — |
-| 04 | `UpdateConfig` 真正支持切换 provider（重新解析模型、BaseURL） | `models/config_test.go` |
-| 05 | `CreateConfig` 拒绝未登记模型，不再产生空 capabilities | `models/config_test.go` |
-| 13 | 请求体 1MB 上限 + 单条消息 32000 字上限 | `chat/params_test.go` |
-| 27 | `max_tokens` 改由模型配置决定，Bot 不再覆盖 | `chat/params_test.go` |
-| 31 / 32 | 历史按 token 预算裁剪；`streaming` 残留不再进上下文 | `chat/history_test.go` / `history_db_test.go` |
-| 53 / 54 | Bot 与会话列表批量取数，消除 N+1 | `bot/softdelete_test.go` |
-| 65 | REST 请求 20s 超时，超时给明确提示 | 手动 |
-| 77 | 切换主题后代码块重新高亮 | 手动 |
+**代码快照**：`mailang-server/internal` + `mailang-web/src` 约 9.6k 行。
 
 ---
 
-## A. 数据与一致性（01–12）
+## A. 正确性与数据一致性（19）
 
-- [x] **P0** 【缺陷】`01` Bot 删除曾是硬删除，与契约「软删除，会话保留」不符。→ 已改 `gorm.DeletedAt`。
-- [x] **P0** 【缺陷】`02` 关键实体缺软删除。→ **部分完成**：Bot 已软删除，会话/消息仍硬删除。
-- [x] **P0** 【缺陷】`03` 删除 Bot 后会话悬空、Bot 名变空。→ 会话创建时写入 `BotName/BotAvatar` 快照，DTO 优先用快照。
-- [x] **P1** 【缺陷】`04` `UpdateConfig` 忽略 `provider_id`。→ 已支持切换，并校验目标供应商下存在该模型。
-- [x] **P1** 【缺陷】`05` `CreateConfig` 不校验模型存在。→ 已改为 400 拒绝，避免空 capabilities。
-- [ ] **P1** 【缺陷】`06` 无唯一约束：Bot 可同名、同 `provider+model` 可建多份配置。
-- [ ] **P1** 【缺陷】`07` `ai_bot.tags` 存 CSV，标签含逗号即拆坏 → JSON 列或关联表。
-- [ ] **P1** 【缺陷】`08` 消息分页只按 `created_at` 游标，同毫秒会漏/重 → 复合游标 `(created_at, id)`。
-- [ ] **P1** 【缺陷】`09` 会话排序依赖 `last_message_at`，历史数据为空时靠 COALESCE，应迁移回填。
-- [ ] **P2** 【工程】`10` 种子数据固定 UUID 且仅按 user 数判断，删光 Bot 不会重建演示数据。
-- [ ] **P2** 【工程】`11` 只有 AutoMigrate，无版本化迁移（PG 改列会失败）→ golang-migrate。
-- [ ] **P2** 【加固】`12` SQLite 未设 WAL 与 `busy_timeout`，并发写会 locked。
+- [x] **A-01 · P0** 会话列表 N+1 —— 原 `conversation/service.go` 每行额外 `bots.Get` + `COUNT`。✅ 已改为 `GetMany` 批量取 Bot + `messageCounts` 一次 `GROUP BY`（`conversation/service.go:183`）。
+- [x] **A-02 · P0** Bot 列表 N+1 —— 原 `bot/service.go` `toDTO` 每 Bot 查 `GetConfig` + `CountByBot`。✅ 已改为 `DisplayNames` 批量 + `CountsByBot` 聚合（`bot/service.go:187`）。
+- [ ] **A-03 · P1** 工作空间统计 N+1 —— `workspace/service.go` `ToDTO` 每次两发 COUNT；`/session` 与 `/spaces` 每次导航都触发。
+- [x] **A-04 · P0** Bot 是硬删除 —— 原 `bot/service.go:215` 直接 `Delete`，历史会话 `bot_name/avatar` 立刻变空，与契约「软删除」不符。✅ 已加 `gorm.DeletedAt`，并在会话创建时写入 `BotName/BotAvatar` 快照。
+- [x] **A-05 · P0** 历史把 `streaming` 也喂给模型 —— 崩溃残留的半截回答会被当上下文。✅ `History` 只取 `completed`。
+- [x] **A-06 · P0** 崩溃后消息永久 `streaming` —— ✅ 启动对账 `database.ReconcileInterrupted`（超时置 `failed`）。
+- [ ] **A-07 · P1** 重新生成直接删旧消息 —— `chat/service.go` regenerate 分支 `DeleteMessage`；丢审计、无法对比多版本，建议 `superseded` 状态 + `parent_id` 分支。
+- [ ] **A-08 · P1** 默认模型只能「转移」不能「取消」 —— `IsDefault` 只在 true 时清空其它；删掉默认配置后前端出现「无默认」，`Resolve` 靠兜底顺序，行为与 UI 不一致。
+- [x] **A-09 · P1** 更新配置静默忽略 `provider_id` —— 前端对话框里供应商可改但后端不处理。✅ 已支持切换：重新解析模型、跟随后端 BaseURL（`models/service.go:424`）。
+- [ ] **A-10 · P1** `part.metadata` 永远返回 `null` —— `partsOf` 没解析 `Metadata` 列；tool_call/附件的元数据会被丢掉。
+- [ ] **A-11 · P1** 消息分页只用 `created_at` —— 同毫秒（批量导入）会漏或重；用 `(created_at, id)` 复合游标 + 复合索引（原 08 并入本条）。
+- [ ] **A-12 · P2** 删除会话用子查询删 part —— `Where("message_id IN (?)", 子查询)` 在 SQLite 上等价全表扫，先取 id 列表再批量删更稳。
+- [ ] **A-13 · P2** 自动标题噪声大 —— 取首条前 24 字可能截在反引号/围栏中间；复用 `PlainPreview` 并避开代码围栏。
+- [ ] **A-14 · P2** 无回收站 —— 会话/消息删除即永久（Bot 已软删除，其余未跟进）；建议 `deleted_at` + 30 天清理任务（原 02 并入本条）。
+- [ ] **A-15 · P1** 缺唯一约束 —— Bot 可同名；同一 `(provider_id, model_code)` 可建多份配置，只能靠 UI 引导。（原 06）
+- [ ] **A-16 · P2** 种子数据判定过窄 —— 用固定 UUID 且只看 `sys_user` 数量；删光 Bot 后重启不会重建演示数据。（原 10）
+- [ ] **A-17 · P1** 每条消息两次会话写 —— `TouchConversation` 内部先 `Get` 再 `Updates`；合并为单条 `UPDATE ... RETURNING`。（原 18）
+- [ ] **A-18 · P1** 重新生成未校验归属 —— `regenerate` 只按 `message_id` 删除，未校验该消息属于当前会话、且角色必须是 assistant；构造请求可删任意消息。（原 46）
+- [ ] **A-19 · P2** thinking part 顺序失真 —— 固定 `sort_order = -1` 且只在首个 `thinking_delta` 建 part；模型先出正文再出思考时，数据顺序与到达顺序不符。（原 34）
 
-## B. 后端接口与进程（13–26）
+## B. 并发 · 流式 · SSE（15）
 
-- [x] **P0** 【加固】`13` 无请求体大小上限与消息长度校验。→ 1MB + 32000 字。
-- [ ] **P0** 【缺陷】`14` SSE 无心跳，代理 60s 空闲会断流 → 每 15s 发 `: ping`。
-- [ ] **P1** 【缺陷】`15` 无优雅停机，发布时中断进行中的 run。
-- [ ] **P1** 【加固】`16` 未配置读/写/空闲超时。
-- [ ] **P1** 【缺陷】`17` 取消注册表在进程内存，多实例时 cancel 打不中。
-- [ ] **P1** 【性能】`18` `TouchConversation` 每条消息两次写（Get + Updates）。
-- [ ] **P1** 【工程】`19` `bot.NewService` 被调用两次以绕开循环依赖，装配脆弱。
-- [ ] **P2** 【性能】`20` 每个 handler 都查一次默认 workspace → 中间件注入。
-- [ ] **P2** 【缺口】`21` 列表无统一游标；`/conversations` 的 `next_cursor` 恒为 null。
-- [ ] **P2** 【工程】`22` 错误码分散，无集中枚举与对照表。
-- [ ] **P2** 【缺口】`23` `/healthz` 不 ping DB，无法做 readiness。
-- [ ] **P2** 【工程】`24` 无请求 ID，日志无法串联一次 run。
-- [ ] **P2** 【工程】`25` 日志非结构化（`log.Printf`）。
-- [ ] **P2** 【工程】`26` 无 OpenAPI 文件，前端类型只能手抄。
+- [x] **B-01 · P0** 满缓冲静默丢事件 —— 原 `send()` 走 `default:` 丢弃，慢客户端会**丢字**。✅ 改为 `gateway.emit()`：阻塞发送 + `ctx.Done()` 退出（`gateway/types.go:61`）。
+- [ ] **B-02 · P1** SSE 无心跳 —— 长思考（无 delta）时反代/浏览器可能超时断流；每 15s `: ping`。（原 14）
+- [ ] **B-03 · P1** 无断线续传 —— 未发 `id:`，不支持 `Last-Event-ID`；刷新/切网即丢整段回答（现靠落库兜底，但体验断档）。
+- [ ] **B-04 · P0** 取消注册表在进程内存 —— `chat/service.go` `runs map`；多副本时 cancel 打到别的实例就 404，需要 Redis 或网关层粘性会话。（原 17）
+- [ ] **B-05 · P1** 取消后仍继续收尾 —— cancel 后循环里还会 `emit("usage")` / `emit("message_complete")`；应检测 `ctx.Err()` 提前 return，避免无谓写。
+- [ ] **B-06 · P1** 客户端无看门狗 —— `lib/sse.ts` 没有超时；上游卡住时 UI 永久「生成中」。加 90s 无数据即判失败。
+- [ ] **B-07 · P1** 离开页面不取消 run —— `ChatView` 卸载未调用 `cancelRun`，后台继续烧 token。
+- [ ] **B-08 · P1** 重新生成先本地删消息 —— `useChat.regenerate` 先 `splice` 再请求；服务端失败时本地答案凭空消失，应等 `run_started` 再替换。
+- [ ] **B-09 · P1** 每轮结束全量 refetch —— 多一次 `GET /messages` 并重建列表（有闪烁与滚动风险）；改为按 `message_complete` 局部对齐（原 61 并入本条）。
+- [ ] **B-10 · P2** SSE 解析无上限 —— `lib/sse.ts` 缓冲缺 `\n\n` 时无限增长；加 1MB 上限并重置。
+- [ ] **B-11 · P2** 无输出上限 —— 单次生成不限字节/时长，异常模型会写爆；加 `max_tokens` 之外的硬上限（原 38 并入本条）。
+- [ ] **B-12 · P1** 无并发闸门 —— 同 workspace 可无限开 run，直接顶到供应商限额；加信号量（如 3/workspace）+ 排队。
+- [ ] **B-13 · P2** 落库节流固定 400ms —— 长回答只靠最终写；进程被 kill 时丢尾部。改为按字节阈值（如 8KB）也刷（原 33 并入本条）。
+- [ ] **B-14 · P2** 无幂等 —— 双击/网络重试会发两条用户消息；加 `Idempotency-Key` 或客户端发送锁。
+- [ ] **B-15 · P2** mock provider 速度不可配 —— 固定「3 字符 / 14ms」，一次测试 3–4 秒拖慢 CI。（原 36）
 
-## C. AI Gateway 与流式（27–40）
+## C. AI Gateway 与供应商适配（13）
 
-- [x] **P0** 【缺陷】`27` Bot 的 `max_tokens` 恒覆盖模型配置 → 已改为模型配置权威。
-- [ ] **P0** 【加固】`28` 供应商流式请求无超时（`http.Client{Timeout:0}`）。
-- [ ] **P0** 【加固】`29` 无 429/5xx 重试与退避。
-- [ ] **P1** 【缺口】`30` 无备用模型/故障切换。
-- [x] **P1** 【缺陷】`31` 历史固定 40 条无 token 预算 → 已加 `EstimateTokens/TokenBudget/TrimHistory`。
-- [x] **P1** 【缺陷】`32` `streaming` 残留会被当上下文 → History 只取 `completed`。
-- [ ] **P1** 【性能】`33` 流式每 400ms 全量 UPDATE part，长文本写放大。
-- [ ] **P1** 【缺陷】`34` thinking part 顺序固定 -1，与到达顺序无关。
-- [ ] **P1** 【缺口】`35` 无用量归集表，出不了成本报表。
-- [ ] **P2** 【工程】`36` mock provider 固定速度，测试每次 3–4s。
-- [ ] **P2** 【加固】`37` 错误透传供应商原文，prod 需脱敏。
-- [ ] **P2** 【缺口】`38` 无输出长度上限/内容审核钩子。
-- [ ] **P2** 【缺口】`39` Anthropic 未处理 `tool_use`，P1 工具调用要扩展。
-- [ ] **P2** 【缺陷】`40` `capabilities.embedding` 可声明但无实现，能力表失真。
+- [ ] **C-01 · P0** 无重试/退避 —— 429、5xx 直接失败；按 `Retry-After` 退避重试 2 次。（原 29）
+- [ ] **C-02 · P1** 无故障切换 —— 主供应商挂了不会落到备用配置；`models` 已有 `enabled`，可直接做 fallback 链。（原 30）
+- [x] **C-03 · P0** 流式无 idle 超时 —— 原 `http.Client{Timeout: 0}`，半开连接会**泄漏 goroutine**。✅ 已加 `gateway/idle.go`（响应头超时 + 读 idle 超时）。
+- [ ] **C-04 · P1** 只发 `max_tokens` —— o1/o3 系列要求 `max_completion_tokens`；按模型能力分支。
+- [ ] **C-05 · P1** 无 tool calling —— `capabilities.tool_calling` 只是标签，未实现 `tools` / `tool_calls`；Anthropic 侧也未处理 `content_block_start` 的 `tool_use`（原 39 并入本条）。Agent（P1）会卡在这。
+- [ ] **C-06 · P1** 无视觉/多模态 —— 消息 part 留了 `image` 类型，但适配器只发纯文本。
+- [ ] **C-07 · P1** Anthropic 未用 prompt caching —— 长 system prompt 每次都计费；加 `cache_control`。
+- [ ] **C-08 · P1** Gemini 未注册 —— 文档列了 Gemini，`Registry.Get("gemini")` 直接报「暂不支持」；要么实现，要么从文档移除。
+- [x] **C-09 · P0** 无上下文裁剪 —— 原固定取 40 条消息，超窗口直接 400。✅ 已加 `EstimateTokens` / `TokenBudget` / `TrimHistory`（按 token 预算裁剪，且不丢当前提问）。
+- [ ] **C-10 · P1** 无用量聚合 —— token 只落在单条消息，无法按 workspace/bot/model 出账单。（原 35）
+- [ ] **C-11 · P2** 连通性测试太弱 —— 只发 `ping`，不校验模型名、不校验能力（vision/tool）；`/models` 拉取也未实现。
+- [ ] **C-12 · P2** 无供应商请求日志 —— 延迟、状态码、重试次数都没有，线上排障只能靠猜。
+- [ ] **C-13 · P2** 能力表与实现不符 —— `capabilities.embedding` 可声明但没有任何 embeddings 实现，UI 能力标签会误导。（原 40）
 
-## D. 安全（41–52）
+## D. 数据库与查询性能（15）
 
-- [ ] **P0** 【加固】`41` 只有可选静态 Bearer，无用户体系；公网即全量开放。
-- [ ] **P0** 【加固】`42` CORS 反射任意 Origin + credentials → CSRF 面。
-- [ ] **P0** 【加固】`43` 默认 `MAILANG_SECRET_KEY` 是固定串，prod 忘改等于明文。
-- [ ] **P1** 【加固】`44` Bearer 比较非常量时间。
-- [ ] **P1** 【加固】`45` 无速率限制（发送/测试连接/建配置）。
-- [ ] **P1** 【缺陷】`46` `regenerate` 只按 message_id 删除，未校验归属与角色。
-- [ ] **P1** 【加固】`47` 无 Prompt 注入隔离标记。
-- [ ] **P1** 【加固】`48` nginx 缺 CSP / X-Frame-Options / Referrer-Policy。
-- [ ] **P2** 【加固】`49` 无密钥轮换机制与迁移工具。
-- [ ] **P2** 【加固】`50` dev 模式 SQL 日志会打印密文。
-- [ ] **P2** 【缺口】`51` 无审计日志。
-- [ ] **P2** 【缺口】`52` 附件上传未实现，需类型白名单/大小/扫描。
+- [ ] **D-01 · P0** 生产环境跑 AutoMigrate —— 每次启动自动改表；应改版本化迁移（`migrations/` 已规划），prod 关闭自动迁移。（原 11 并入本条）
+- [ ] **D-02 · P0** SQLite 未开 WAL —— 并发「写+读」会 `database is locked`；DSN 加 `_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)`。（原 12）
+- [ ] **D-03 · P1** 无连接池参数 —— 未设 `MaxOpenConns/MaxIdleConns/ConnMaxLifetime`；PG 默认值在高并发下易打满。
+- [ ] **D-04 · P1** 搜索用 `LIKE '%q%'` —— 索引全废；会话/Bot 搜索改 FTS5（SQLite）或 `pg_trgm`（PG）。
+- [ ] **D-05 · P1** 排序表达式破索引 —— `ORDER BY pinned DESC, COALESCE(last_message_at, created_at) DESC`；改为写入时保证非空（并回填历史数据，原 09），或建表达式索引。
+- [ ] **D-06 · P1** 缺复合索引 —— 无 `(workspace_id, last_message_at)`；会话列表数据量上来后会排序全表。
+- [ ] **D-07 · P2** 缺 `(status)` 索引 —— 启动对账、僵尸清理都要扫全表。
+- [ ] **D-08 · P1** 关闭外键约束 —— `DisableForeignKeyConstraintWhenMigrating: true` 后无 DB 兜底，孤儿 part 可能长期存在；加定期校验或打开 FK。
+- [ ] **D-09 · P2** PK 用 varchar(36) —— 索引膨胀约 2 倍；PG 可换 `uuid` / `bytea(16)`。
+- [ ] **D-10 · P1** tags 存 CSV —— 无法按标签过滤/统计；改 `text[]`（PG）或 `ai_bot_tag` 关联表（原 07 并入本条）。
+- [ ] **D-11 · P2** part 无排序复合索引 —— 缺 `(message_id, sort_order)`，长消息读取多一次排序。
+- [ ] **D-12 · P1** 无备份/回滚 —— compose 里 PG 无定时备份；迁移无 down 脚本。
+- [ ] **D-13 · P2** 无归档策略 —— 消息只增不减；按 workspace 冷热分离或 90 天归档。
+- [ ] **D-14 · P2** 无慢查询观测 —— 未开 Gorm 阈值日志，也没 pprof。
+- [ ] **D-15 · P2** dev 日志会打印密文列 —— `LogMode` 下 `api_key_ciphertext` 出现在 SQL 里；虽为密文，仍属敏感面。（原 50）
 
-## E. 性能（53–64）
+## E. API · 架构 · 错误处理（15）
 
-- [x] **P0** 【性能】`53` Bot 列表 N+1 → 1 次配置名 + 1 次 GROUP BY 计数。
-- [x] **P0** 【性能】`54` 会话列表 N+1 → 1 次 Bot 批量 + 1 次 GROUP BY 计数。
-- [ ] **P1** 【性能】`55` 无虚拟列表，长会话全量渲染。
-- [ ] **P1** 【性能】`56` 每个 delta 全量重解析 Markdown → 增量渲染。
-- [ ] **P1** 【性能】`57` 流式期间反复尝试 Shiki 重高亮。
-- [ ] **P2** 【性能】`58` Shiki wasm 622KB，可换服务端高亮。
-- [ ] **P2** 【性能】`59` 侧栏每次路由变化重拉 3 个接口。
-- [ ] **P2** 【性能】`60` ChatView 每次进入重拉 bot+configs，无缓存层。
-- [ ] **P2** 【性能】`61` 每次 run 结束整表重拉消息。
-- [ ] **P2** 【缺陷】`62` `loadOlder` 前置插入无滚动锚定。
-- [ ] **P2** 【性能】`63` 未启用 gzip。
-- [ ] **P2** 【性能】`64` 头像无 lazy loading / 尺寸约束。
+- [ ] **E-01 · P0** 500 泄露内部错误 —— `apperr.Wrap` 把 `err.Error()` 直接回给客户端；对外统一「服务异常」，细节进日志。
+- [ ] **E-02 · P1** 无 request-id / 访问日志 —— 只有 `log.Printf` 启动行；加 middleware（id、耗时、状态、路由）并回写 `X-Request-Id`（原 24、25 并入本条）。
+- [x] **E-03 · P0** 无优雅退出 —— 原 `app/app.go:39` 直接 `h.Spin()`，滚动发布时 SSE 与落库被硬切。✅ 已用 `signal.NotifyContext` + 等待在途请求。
+- [x] **E-04 · P1** 无请求体上限 —— ✅ 已设 `WithMaxRequestBodySize(1<<20)`，并在 `validateContent` 限制单条消息 32000 字。（原 13）
+- [ ] **E-05 · P1** 无 OpenAPI —— 契约靠手写 `api-contract.md`，已出现漂移（compatible / Gemini / 软删除）；生成 spec 并做响应校验测试。前端 `types.ts` 与 Go DTO 双份手写的根因也在此（原 26、71 并入本条）。
+- [ ] **E-06 · P1** `next_cursor` 恒为 null —— 列表实际不支持翻页，Bot/会话超过 limit 就看不到；实现游标或明确只返回总数（原 21 并入本条）。
+- [ ] **E-07 · P1** 无幂等键 —— 同 B-14，API 层也应有 `Idempotency-Key` 落表去重。
+- [ ] **E-08 · P2** 校验薄弱 —— `response.Bind` 依赖 `vd` 标签，但多数 DTO 没写；名称/长度/枚举都没约束。
+- [ ] **E-09 · P2** 枚举裸字符串 —— `role/status/part_type/protocol` 全是 string；改类型常量 + 入口校验，错误码也建议集中枚举（原 22）。
+- [ ] **E-10 · P1** `.env.example` 是死配置 —— 列了 `OPENAI_API_KEY` 等，代码从不读取；要么实现「启动时按 env 预置供应商」，要么删掉。
+- [ ] **E-11 · P2** `make install` 不幂等 —— 前端已装仍会跑 `pnpm install`；加 `[ -d node_modules ]` 判断与工具检查。
+- [ ] **E-12 · P2** 文档漂移 —— `AGENTS.md` 写的 Redis/MinIO/worker/TanStack Query/vue-i18n 均未落地；改为「已实现/规划中」分栏（原 100 并入本条）。
+- [ ] **E-13 · P2** `/healthz` 不能表达就绪 —— 只回静态字段，不 ping DB；拆 `/livez` 与 `/readyz`，便于探针与灰度。（原 23）
+- [ ] **E-14 · P2** 错误文本直接透传供应商原文 —— 已格式化为一行中文（`gateway/errors.go`），但 prod 仍可能带内部 URL/请求 ID；按环境区分脱敏。（原 37）
+- [ ] **E-15 · P1** 装配靠二次赋值绕循环依赖 —— `bot.NewService` 被调用两次（先 nil 后真值），脆弱且易忘；改 setter 或延迟注入。（原 19）
 
-## F. 前端架构（65–76）
+## F. 安全（13）
 
-- [x] **P0** 【缺陷】`65` fetch 无超时 → 20s 超时 + 明确提示。
-- [ ] **P0** 【缺陷】`66` 卸载时不 abort SSE reader。
-- [ ] **P1** 【缺陷】`67` 无错误边界，渲染异常白屏。
-- [ ] **P1** 【缺口】`68` 无 404 页，未知路由静默跳首页。
-- [ ] **P1** 【工程】`69` 列表刷新靠全局 `revision`，粒度粗。
-- [ ] **P1** 【工程】`70` SSE payload 为 `any`，无运行时校验。
-- [ ] **P1** 【工程】`71` 前端类型与 Go DTO 双份手写。
-- [ ] **P2** 【工程】`72` toast 定时器不清理、无去重。
-- [ ] **P2** 【缺陷】`73` 主题在 mounted 才应用，首帧闪色。
-- [ ] **P2** 【缺陷】`74` `relativeTime` 不自更新。
-- [ ] **P2** 【缺陷】`75` 多标签页不同步。
-- [ ] **P2** 【工程】`76` 文案全硬编码，i18n 未用。
+- [ ] **F-01 · P0** 默认无鉴权 —— `MAILANG_AUTH_TOKEN` 为空时全部接口开放；`prod` 下应强制存在，否则启动失败。（原 41）
+- [ ] **F-02 · P1** token 比较非常量时间 —— `strings.TrimPrefix` 后 `!=`；用 `subtle.ConstantTimeCompare`。（原 44）
+- [ ] **F-03 · P0** CORS 反射任意 Origin + credentials —— `router.go` `cors()`；改白名单（`MAILANG_ALLOWED_ORIGINS`）。（原 42）
+- [ ] **F-04 · P1** 无速率限制 —— 聊天/测试连接/重命名都可被刷；按 IP + workspace 令牌桶。（原 45）
+- [ ] **F-05 · P1** 单一全局 AES 密钥 —— 无法轮换，泄露即全量密钥失守；引入 `key_version` 与多密钥解密。（原 49）
+- [ ] **F-06 · P0** 默认密钥兜底 —— `config.go` 与 compose 都有占位 secret；prod 未设置应报错退出。（原 43）
+- [ ] **F-07 · P1** token 存 localStorage —— 任何 XSS 都能读；改 HttpOnly Cookie + CSRF token，或至少短期内存态 + 刷新令牌。
+- [ ] **F-08 · P0** 无安全响应头 —— nginx 缺 CSP / X-Frame-Options / X-Content-Type-Options / Referrer-Policy / HSTS。（原 48）
+- [ ] **F-09 · P2** nginx 缺 `gzip_proxied any` —— API 的 JSON 未被压缩（静态资源已压）。（原 63）
+- [ ] **F-10 · P2** Markdown 图片任意 URL —— 可插入追踪像素；考虑图片代理或域名白名单。
+- [ ] **F-11 · P1** 无日志脱敏规范 —— 需明确「不记录 prompt/answer/api key」，并给日志打码函数。
+- [ ] **F-12 · P2** 无审计日志 —— 模型配置新增/改密钥/删除无记录；`ai_audit_log` 一张表即可。（原 51）
+- [ ] **F-13 · P1** 无 Prompt 注入隔离 —— 用户文本与 system prompt 只是拼接，未做定界或角色提醒。（原 47）
 
-## G. UI/UX 与可访问性（77–88）
+## G. 前端性能与状态（24）
 
-- [x] **P0** 【缺陷】`77` 主题切换后代码块不换色 → 监听 `app.dark` 强制重高亮。
-- [ ] **P1** 【缺口】`78` 输入框无附件入口（P0 规格列出）。
-- [ ] **P1** 【缺口】`79` 消息不可编辑重发（规格列出）。
-- [ ] **P1** 【缺口】`80` 失败消息无「重试」按钮。
-- [ ] **P1** 【缺陷】`81` 模型选择器把 select 塞进 label，语义错乱。
-- [ ] **P1** 【加固】`82` 流式输出无 aria-live。
-- [ ] **P1** 【加固】`83` 弹窗无焦点陷阱。
-- [ ] **P1** 【加固】`84` 步骤导航点击热区过小。
-- [ ] **P1** 【加固】`85` 无 prefers-reduced-motion。
-- [ ] **P2** 【缺陷】`86` 深色代码块对比度未校验。
-- [ ] **P2** 【缺口】`87` 骨架屏覆盖不全。
-- [ ] **P2** 【缺陷】`88` Inter 未打包，跨平台字体不一致。
+- [ ] **G-01 · P1** 每帧全量重渲染 Markdown —— `MarkdownView.render` 在 rAF 里 `innerHTML = md.render(全文)`；长回答明显掉帧。流式期只拼纯文本，结束后一次性渲染。（原 56）
+- [ ] **G-02 · P1** Shiki 反复高亮 —— 流式时长度一直变 → 同一代码块每帧重新着色；只在围栏闭合后高亮。（原 57。主题切换导致的不换色已修，见 G-15，但流式重复高亮仍在。）
+- [ ] **G-03 · P1** 无虚拟列表 —— 规格要求 TanStack Virtual；消息上千条时首屏与滚动都会卡。（原 55）
+- [ ] **G-04 · P1** 未用 TanStack Query —— 列表 loading/缓存/去重全手写；至少把 `bots/conversations/configs` 收进 query 缓存。（原 60）
+- [ ] **G-05 · P1** 侧栏每次导航拉 3 个接口 —— `AppSidebar` 同时 watch `app.revision` 与 `route.fullPath`；改成「数据变更才刷新 + 路由变化只重算高亮」。（原 59）
+- [ ] **G-06 · P2** 整个 ChatView 按 `fullPath` 重挂 —— `WorkspaceLayout` 的 `:key="$route.fullPath"`；改 query 也会重建，应只按 `params.id`。
+- [ ] **G-07 · P1** 深层索引式改状态 —— `messages.value[i].parts[j].content +=` 脆弱（已因此出过一次空白回答）；改不可变更新或每消息独立 ref。
+- [ ] **G-08 · P1** 无 ESLint/Prettier —— AGENTS 明确要求；目前只有 `vue-tsc`，风格与常见错误无人兜底。（原 90）
+- [ ] **G-09 · P0** 前端零测试 —— 无 vitest/playwright；SSE 解析、useChat 状态机、导航锚点都该有单测，P0 验收也缺 E2E（原 89、91 并入本条）。
+- [ ] **G-10 · P2** 无 i18n —— `locale` 字段存在但无文案表；至少把 `zh-CN` 抽成资源文件。（原 76）
+- [ ] **G-11 · P1** 首屏闪白 —— 主题在 `App.vue onMounted` 才应用；在 `index.html` 内联脚本先设 `class`/`data-theme`。（原 73）
+- [ ] **G-12 · P2** 无 manualChunks —— Shiki wasm 622KB、语言包按需但 chunk 仍多；给 vendor/shiki 分包。（原 58）
+- [ ] **G-13 · P2** 请求无取消 —— 快速切路由时旧请求仍在飞并 set state；`AbortController` + 组件卸载取消。（原 66）
+- [ ] **G-14 · P2** 无错误边界 —— 任一组件抛错整页白屏；`onErrorCaptured` + 兜底页。（原 67）
+- [x] **G-15 · P1** REST 请求无超时 —— 后端卡住时按钮永远转圈。✅ `lib/http.ts` 加 20s 超时并给明确提示；同时主题切换后强制重高亮代码块（`MarkdownView` 监听 `app.dark`）。（原 65 + 77）
+- [ ] **G-16 · P2** `loadOlder` 无滚动锚定 —— 前置插入后视觉会跳。（原 62）
+- [ ] **G-17 · P1** 列表刷新粒度太粗 —— 改一个 Bot 会让所有列表重拉（全局 `revision`）；按实体 key 失效。（原 69）
+- [ ] **G-18 · P1** SSE payload 是 `any` —— 无运行时校验，协议漂移只能靠人眼。（原 70）
+- [ ] **G-19 · P2** Toast 定时器不清理、无去重 —— 错误连发会堆叠。（原 72）
+- [ ] **G-20 · P2** `relativeTime` 不自更新 —— 「刚刚」会一直是「刚刚」。（原 74）
+- [ ] **G-21 · P2** 多标签页不同步 —— 主题/字号/会话变化不跨标签广播（`storage` 事件）。（原 75）
+- [ ] **G-22 · P2** 头像无 lazy loading / 尺寸约束 —— 多 Bot 时首屏浪费。（原 64）
+- [ ] **G-23 · P2** 骨架屏覆盖不全 —— 设置页、空间详情仍空白等待。（原 87）
+- [ ] **G-24 · P2** Inter 未打包 —— 无 `@font-face` 也未引字体文件，跨平台落到不同字体，与设计稿有偏差。（原 88）
 
-## H. 工程化与测试（89–100）
+## H. UX · 可访问性 · 细节（10）
 
-- [ ] **P0** 【工程】`89` 前端零测试。
-- [ ] **P0** 【工程】`90` 无 ESLint/Prettier。
-- [ ] **P1** 【工程】`91` 无 E2E。
-- [ ] **P1** 【工程】`92` CI 缺 `gofmt -l` 与 golangci-lint。
-- [ ] **P1** 【工程】`93` 无覆盖率门槛。
-- [ ] **P1** 【工程】`94` 未跑 `-race`，共享 map 与并发流未验证。
-- [ ] **P1** 【工程】`95` Dockerfile 用 go1.24，go.mod 写 1.23。
-- [ ] **P1** 【工程】`96` compose 里 PG 密码明文、无资源限制、web 无健康检查。
-- [ ] **P2** 【工程】`97` 镜像体积与多架构未优化。
-- [ ] **P2** 【工程】`98` 无 pre-commit 钩子。
-- [ ] **P2** 【工程】`99` 无 `make doctor` 环境自检。
-- [ ] **P2** 【工程】`100` 文档与实现漂移（软删除/TanStack Query/Inter）→ 每项标状态。
+- [ ] **H-01 · P1** 对话框无焦点管理 —— `ModalDialog` 无 trap、无 `aria-labelledby`、关闭后焦点不回填。（原 83）
+- [ ] **H-02 · P2** Toast 无 `aria-live` —— 报错读屏不可感知；加 `role="status"`（流式输出同样缺 `aria-live`，原 82）。（原 72 相关）
+- [ ] **H-03 · P1** 步骤导航刻度点击区过小 —— 16px 高、2px 视觉；命中区应 ≥ 24px。（原 84）
+- [ ] **H-04 · P1** 三级文字对比度不足 —— `#A9A9B2` 白底约 2.4:1，11px 文字不达 WCAG AA；调到 ≈ `#6F6F7A`。（原 86）
+- [ ] **H-05 · P2** 无 `prefers-reduced-motion` —— 折叠/渐变/光标动画应可关。（原 85）
+- [ ] **H-06 · P1** 侧栏计数当总数 —— 「最近分析 · 30」其实是加载条数上限；显示「30+」或改真实总数。
+- [ ] **H-07 · P1** 后端不可用时静默 —— 侧栏 catch 后空白，用户不知道发生了什么；加可重试的错误态。
+- [ ] **H-08 · P2** P0 规格里的体验缺口 —— 消息编辑重发、附件上传、快捷指令（`/`）、「回到最新」悬浮按钮均未实现（原 78、79、52 并入本条）。
+- [ ] **H-09 · P1** 模型选择器语义错乱 —— 把 `<select>` 塞进 `<label class="ml-btn">`，键盘与读屏行为不可预期。（原 81）
+- [ ] **H-10 · P1** 失败消息无「重试」 —— 只能整条重新生成（会丢掉已收到的部分回答）。（原 80）
+
+## I. 工程化与交付（8）
+
+- [ ] **I-01 · P1** CI 缺格式与静态检查 —— 只跑 build/test；补 `gofmt -l` 与 `golangci-lint`。（原 92）
+- [ ] **I-02 · P1** 无覆盖率门槛 —— 多数模块有测试但没门槛，回归靠自觉。（原 93）
+- [ ] **I-03 · P1** 未跑 `-race` —— 代码里有共享 `runs map` 与并发流，数据竞争未验证。（原 94）
+- [ ] **I-04 · P1** Docker 与 go.mod 版本漂移 —— `Dockerfile.server` 用 `golang:1.24`，`go.mod` 写 `go 1.23`。（原 95）
+- [ ] **I-05 · P1** compose 生产化不足 —— PG 密码明文、无资源限制、web 无健康检查。（原 96）
+- [ ] **I-06 · P2** 镜像未优化 —— 二进制体积与多架构构建未处理。（原 97）
+- [ ] **I-07 · P2** 无 pre-commit 钩子 —— gofmt + typecheck 可被绕过直接进主分支。（原 98）
+- [ ] **I-08 · P2** 无 `make doctor` —— go/pnpm/端口/依赖版本自检缺失，新人排障靠猜。（原 99）
 
 ---
 
-## 落地顺序
+## 合并说明
 
-| 迭代 | 目标 | 条目 |
+| 项 | 说明 |
+| --- | --- |
+| 来源 | 清单甲（`A-01` 编号体系，96 条实体项）+ 清单乙（`01–100` 顺序编号） |
+| 去重 | 68 条重叠（N+1、软删除、history 裁剪、心跳、重试、CORS、虚拟列表、测试/lint 等） |
+| 结果 | **132 条唯一项**，已修 12 条 |
+| 编号策略 | 保留甲的分区编号；乙的条目并入对应分区并标注「（原 xx）」；新增条目续号，不重排旧号 |
+| 已修条目 | A-01 A-02 A-04 A-05 A-06 A-09 · B-01 · C-03 C-09 · E-03 E-04 · G-15 |
+
+## 建议修复顺序
+
+| 顺序 | 条目 | 理由 |
 | --- | --- | --- |
-| 第 1 轮 ✅ | 止血 | 01 03 04 05 13 27 31 32 53 54 65 77 |
-| 第 2 轮 | 流式健壮性 | 14 15 17 28 29 33 66 67 |
-| 第 3 轮 | 安全底线 | 41 42 43 45 46 48 51 |
-| 第 4 轮 | 工程护栏 | 89 90 91 92 93 94 26 71 100 |
+| — | ~~B-01 / C-03 / C-09 / A-04 / A-05 / A-06 / E-03~~ | 已完成 |
+| 1 | **B-04** 取消注册表 | 上多副本前的硬阻塞 |
+| 2 | **F-01 / F-03 / F-06** 安全三件套 | 上线前必须关掉的三个默认口子 |
+| 3 | **A-18** 重新生成未校验归属 | 可越权删消息，成本极低 |
+| 4 | **D-01 / D-02** 迁移与 WAL | 生产稳定性底座 |
+| 5 | **B-02 / B-05** 心跳与取消收尾 | 反代下才会暴露，越晚越贵 |
+| 6 | **G-01 / G-02** 流式渲染 | 直接决定「打字机」顺不顺 |
+| 7 | **G-09 / G-08** 前端测试与 lint | 后续所有前端改动的安全网 |
+| 8 | **H-04 / H-03 / H-09** 可读性与可访问性 | 低成本、立刻可感知 |
+| 9 | **E-05** OpenAPI | 消除前后端类型手抄与文档漂移的根因 |
+| 10 | **A-03 / G-05 / G-17** 剩余 N+1 与刷新粒度 | 数据一多就慢，改动小收益大 |
 
-## 明确不做
+## 验收入口
 
-- 拆微服务 / 上 Kubernetes：4k 行、单实例、模块边界已清晰。
-- 提前上 Redis：除多实例取消（17）外无必须的外部状态。
-- 先做虚拟列表：会话超 200 条后才明显受益（55），低于增量渲染（56）。
-- 全面 i18n 化：单人中文产品，先补测试与文档更值钱（76）。
+```bash
+make dev                                   # 一键起前后端（Ctrl+C 一起停）
+cd mailang-server && go test ./...         # 现有测试
+cd mailang-web && pnpm typecheck && pnpm build
+```
+
+> 本清单只覆盖**现有实现**的改进项，不含 P1/P2 功能本身（Agent 执行、Skills、RAG）的工作量估算。
+> 相关证据与限制另见 [acceptance.md](acceptance.md)。

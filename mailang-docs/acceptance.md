@@ -18,7 +18,7 @@
 | 项 | 结论 | 证据 |
 | --- | --- | --- |
 | 数据库迁移 | 通过 | `internal/platform/database/database.go`：Gorm AutoMigrate 11 张表；SQLite / PostgreSQL 同一套实体 |
-| 用户和 Workspace 基础接口 | 通过 | `GET /session`、`GET/PATCH /me`、`GET/POST /workspaces`、`GET /spaces/:id` |
+| 用户和 Workspace 基础接口 | 通过 | `GET /session`、`GET/PATCH /me`、空间 CRUD、`X-Workspace-Id` 切换当前空间 |
 | Bot CRUD | 通过 | `GET/POST/PUT/DELETE /bots`，含软删除语义保留会话 |
 | Provider 和 Model 管理 | 通过 | `GET /providers`、`GET /models`、模型配置 CRUD + `POST /model-configs/:id/test` |
 | Conversation 和 Message CRUD | 通过 | 会话 CRUD、消息游标分页（`before`）、Message + Part 落库 |
@@ -106,4 +106,37 @@ python3 mailang-server/scripts/verify_real_provider.py
 
 # 直接看落库结果
 curl -s localhost:8787/api/v1/conversations/<id>/messages | python3 -m json.tool
+```
+
+---
+
+## 6. P0 批次修复（7 条）
+
+对应 `optimization-backlog.md` 的 B-01 / C-03 / C-09 / A-04 / A-05 / A-06 / E-03（另含我方批次修掉的 A-01 / A-02 / A-09 / E-04 / G-15）。
+
+| 条目 | 改动 | 回归测试 | 进程级实测 |
+| --- | --- | --- | --- |
+| B-01 丢事件 | `gateway/emit()` 改为「阻塞发送 + ctx 退出」，openai / anthropic / mock 全部替换 | `TestEmitBlocksInsteadOfDropping`、`TestSlowConsumerGetsFullText`、`TestPersistedTextMatchesStreamedDeltas` | 168 个 delta，流式 504 字 = 落库 504 字 |
+| C-03 流式超时 | 新增 `idleGuard`（90s 无数据即断开并报「模型响应超时」）+ 连接/响应头超时 | `TestOpenAIAdapterIdleTimeout` | — |
+| C-09 上下文裁剪 | `TokenBudget()` + `TrimHistory()`，按窗口 60% 裁剪、永远保当前问题 | `TestTrimHistory*`、`TestTokenBudgetReservesOutputRoom` | — |
+| A-04 Bot 软删除 | `gorm.DeletedAt`；会话新增 `bot_name/bot_avatar` 快照 | `TestSoftDeletedBotKeepsConversationSnapshot`、`TestSoftDeleteKeepsConversationReadable` | 删除后接口 404，会话仍显示「冒烟临时 Bot 🧪」 |
+| A-05 历史过滤 | `History` 只取 `completed` | `TestHistoryExcludesStreamingMessages` | — |
+| A-06 启动对账 | `ReconcileInterrupted(db, 2m)`，只回收超过 2 分钟的僵尸消息 | `TestReconcileInterruptedMarksStaleMessagesFailed` | 启动日志：`已对账 1 条中断消息 → failed` |
+| E-03 优雅退出 | `signal.NotifyContext` + `h.Shutdown(20s)` | 手动 SIGTERM | 日志：`收到退出信号，开始优雅关闭…` → `已退出`，进程正常退出 |
+
+### 参数优先级（同时明确下来的语义）
+
+| 参数 | 归属 | 理由 |
+| --- | --- | --- |
+| `max_tokens` | **模型配置** | 属于模型预算；Bot 不再覆盖，否则设置页改值永远不生效 |
+| `temperature` | **Bot 优先**，模型配置兜底 | 属于「人格」；Bot 未设置时用配置值 |
+
+对应测试：`params_test.go`（`TestMaxTokensComesFromModelConfigNotBot`）。
+
+### 复现命令
+
+```bash
+cd mailang-server && go test ./...        # 5 个包全绿
+python3 mailang-server/scripts/smoke_p0.py # 流式完整性 + 软删除
+MAILANG_HTTP_ADDR=:8790 ./bin/mailang-server &   # 然后 kill -TERM，观察优雅退出
 ```
