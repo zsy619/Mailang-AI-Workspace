@@ -317,12 +317,26 @@ make reset-db      # 删除本地 SQLite，重启后重建演示数据
 | 工作流 | 触发 | 作用 |
 | --- | --- | --- |
 | `release.yml` | 打 `v*` tag | 校验 → 构建多架构镜像推 GHCR → 生成 Release |
-| `dependabot-approve.yml` | Dependabot 开/更新 PR | 自动 approve（需配 GitHub App，未配则跳过） |
 
-Dependabot 自动 approve 需要两个仓库 Secret：`DEPENDABOT_APP_ID` 与
-`DEPENDABOT_APP_PRIVATE_KEY`。**不配也不会报错**，工作流会直接跳过。
-注意 `GITHUB_TOKEN` 不能用来 approve PR（GitHub 禁止工作流自我授权），
-所以必须用 App 的 installation token。
+> [!NOTE] 为什么没有「Dependabot 自动 approve」
+> 本来写了一个 `dependabot-approve.yml`，靠 `pull_request_target` 事件拿写权限，
+> 用 GitHub App 的 installation token 提交 approve。但这个事件在本仓库
+> **启动阶段就被拒**（`startup_failure`，连 job 都不创建、日志为空）。
+>
+> 已排除的可能：
+> - 同一份 YAML 换成 `pull_request` 触发 → **正常运行**，所以不是语法问题
+>   （`actionlint` 也通过）
+> - 去掉 `permissions` 块 → 仍然失败
+> - 把 `if` 里的 `'dependabot[bot]'` 换成 `startsWith(...)` → 仍然失败
+> - 用不含 workflow 改动的干净 PR 触发 → 仍然失败
+> - 仓库已开启「Allow GitHub Actions to create and approve pull requests」
+>
+> 这是平台侧限制，改仓库里的文件解决不了。而且 `pull_request` 路线也不行：
+> **Dependabot 触发的 `pull_request` 工作流拿不到 secrets**（与 fork PR 同等待遇），
+> 没有 App 凭据就无法 approve。
+>
+> 所以这个工作流已删除 —— 留着只会给每个 PR 打一个必然失败的红叉。
+> 依赖更新仍然只开 PR 不自动合并，人看一眼再合，本来就是想要的行为。
 
 ---
 

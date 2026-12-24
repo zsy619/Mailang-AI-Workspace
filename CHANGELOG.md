@@ -99,6 +99,9 @@
 - 依赖更新自动化：Dependabot 每周检查 Go / pnpm / GitHub Actions，只开 PR 不自动合并
 - 多架构镜像构建提速：Go 交叉编译 + 前端静态产物复用，多架构从 25 分钟降到约 1 分钟
 - Issue 模板：Bug 报告 / 功能请求 / 安全漏洞 三套表单
+- 依赖升级甄别：剔除两类不能自动合的 PR —— `go.mod` 的 go 指令跳大版本
+  （与 Dockerfile 基镜像 `golang:1.24-alpine` 冲突）、运行时框架大版本
+  （typecheck 抓不到行为变更）
 
 [未发布]: https://github.com/zsy619/Mailang-AI-Workspace/compare/v0.1.0...HEAD
 [v0.1.0]: https://github.com/zsy619/Mailang-AI-Workspace/releases/tag/v0.1.0
