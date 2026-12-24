@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm/logger"
 
 	wsmod "github.com/mailang/mailang-server/internal/modules/workspace"
+	"github.com/mailang/mailang-server/internal/platform/dbtime"
 	"github.com/mailang/mailang-server/internal/platform/reqscope"
 )
 
@@ -40,7 +41,8 @@ func withScope(ctx context.Context, userID string) context.Context {
 // 真实事故的形态：把「你是不是成员」和「你是谁」一起缓存进 context。
 func TestMemberCheckIsNotCachedAcrossRequests(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/scope.db"), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
+		NowFunc: dbtime.Now,
+		Logger:  logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
 		t.Fatalf("open db: %v", err)

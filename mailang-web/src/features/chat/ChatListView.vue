@@ -67,7 +67,18 @@ const grouped = computed(() => {
 async function load() {
   loading.value = true
   try {
-    const [convData, botData] = await Promise.all([listConversations({ limit: 60 }), listBots()])
+    // Bot 列表用于两件事：会话行显示 Bot 名、新建会话的用户选择器。
+    //
+    // 这里显式要 200（服务端上限）：选择器需要看到尽可能多的 Bot。
+    // 不用默认的 50 —— 51..200 个 Bot 时会从选择器里「消失」，
+    // 用户会以为那个 Bot 没了。
+    //
+    // 顺带一提：这也是为什么 listBots 的签名保留「返回数组」——
+    // 这些场景要的是「尽量多」，不是「分页」。
+    const [convData, botData] = await Promise.all([
+      listConversations({ limit: 60 }),
+      listBots({ limit: 200 }),
+    ])
     conversations.value = convData
     bots.value = botData
   } catch (err) {

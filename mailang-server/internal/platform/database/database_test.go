@@ -17,7 +17,8 @@ import (
 func testDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/t.db"), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
+		NowFunc: UTCNow,
+		Logger:  logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
 		t.Fatalf("open: %v", err)

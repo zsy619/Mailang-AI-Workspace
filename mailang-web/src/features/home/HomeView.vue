@@ -37,9 +37,14 @@ const greeting = computed(() => {
   return '晚上好'
 })
 
+// 统计数字来自**工作空间的聚合计数**，不是「本次拉回多少条」。
+//
+// 之前用 bots.value.length：那等于「列表接口返回了几条」。
+// 服务端现在默认只给一页（50 / 30），拿它当总数会在
+// 超过一页时直接显示错（比如 500 个 Bot 只显示 50）。
 const stats = computed(() => [
-  { label: 'Bot', value: bots.value.length, icon: BotIcon, to: '/bots' },
-  { label: '会话', value: conversations.value.length, icon: MessagesSquare, to: '/chats' },
+  { label: 'Bot', value: session.workspace?.bot_count ?? bots.value.length, icon: BotIcon, to: '/bots' },
+  { label: '会话', value: session.workspace?.conversation_count ?? conversations.value.length, icon: MessagesSquare, to: '/chats' },
   { label: '可用模型', value: configs.value.length, icon: Cpu, to: '/settings/models' },
 ])
 
@@ -47,7 +52,8 @@ async function load() {
   loading.value = true
   try {
     const [botData, convData, configData] = await Promise.all([
-      listBots(),
+      // 首页只展示最近几个 Bot。服务端默认页大小就够，显式写 8 更清楚。
+      listBots({ limit: 8 }),
       listConversations({ limit: 6 }),
       listConfigs(),
     ])

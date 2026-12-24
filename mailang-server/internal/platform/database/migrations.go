@@ -418,6 +418,86 @@ func migrations() []migration {
 				return nil
 			},
 		},
+		{
+			Version: 18,
+			Name:    "normalize_timestamp_storage_format",
+			Up: func(tx *gorm.DB) error {
+				// 统一所有时间戳列的**存储文本格式**。
+				//
+				// ## 为什么必须做（这是实测出来的一个真实隐患）
+				//
+				// SQLite 把 datetime 列存成**文本**，所以 `updated_at < ?` 是
+				// **字符串比较**。而同一列里可能混着两种文本格式：
+				//
+				//	旧数据： "2026-12-23 19:41:46.142829+08:00"  空格分隔 + 偏移
+				//	新数据： "2026-12-24T07:42:16.57207Z"       T 分隔 + Z
+				//
+				// 实测生产库确实混着（ai_bot / ai_run 是 +08:00，
+				// ai_conversation / ai_message / ai_bot_revision 是 +00:00），
+				// 而且**小数秒位数也不同**（.03401 五位 vs .142829 六位）。
+				//
+				// 字符串比较下这两种格式**互相不可比**：
+				//   - ' ' (0x20) < 'T' (0x54) → T 格式的行永远排在后面
+				//   - 'Z' (0x5A) > '+' (0x2B) → 带偏移的行永远大于 Z 结尾的行
+				//   - 位数不同 → ".03401Z" 与 ".034010Z" 谁大取决于字典序
+				//
+				// 结果：排序不再反映真实时间顺序，游标翻页也会错位。
+				//
+				// ## 归一化成什么
+				//
+				// **RFC3339Nano 的 UTC 形式**（"2026-12-24T07:42:16.57207Z"）——
+				// 因为这是 Gorm/驱动**当前写入**的格式（实测四种精度全部逐字节匹配，
+				// 且 Create 与 Update 写出的完全一致）。
+				//
+				// 归一化后**新写入的行与旧行同构**，字符串比较恢复正确。
+				//
+				// ## 为什么用 strftime 而不是 Go 侧转换
+				//
+				// SQLite 的 strftime('%Y-%m-%dT%H:%M:%f', …, 'utc') 给的是
+				// **固定 3 位小数**，而驱动写的是**变长**小数（实测 5 位、6 位、9 位）。
+				// 两者不逐字节相同 → 归一化后又变成第三种格式。
+				//
+				// 所以这里在 Go 侧做：读出每一行 → 解析成 time.Time →
+				// 用 Go 自己的 RFC3339Nano 格式化 → 写回。
+				// 这样产出的格式与驱动**完全一致**。
+				//
+				// ## 为什么用 datetime() 做筛选
+				//
+				// SQLite 的 datetime() 能解析多种格式（空格/T、偏移/Z），
+				// 所以它能正确识别「哪些行需要归一化」。
+				// 但它**不能**产出我们想要的格式，所以只拿它当筛选器。
+				//
+				// ## 为什么幂等
+				//
+				// 已经是 RFC3339Nano UTC 形式的行，解析后写回**逐字节不变**，
+				// 所以重复执行不会改变任何东西。
+				tables := []string{
+					"ai_bot", "ai_conversation", "ai_message", "ai_message_part",
+					"ai_run", "ai_bot_revision", "ai_skill", "ai_bot_skill",
+					"ai_model_config", "ai_attachment", "sys_workspace_member",
+					"sys_user", "sys_workspace",
+				}
+				for _, table := range tables {
+					if !tx.Migrator().HasTable(table) {
+						continue
+					}
+					cols, err := tx.Migrator().ColumnTypes(table)
+					if err != nil {
+						return fmt.Errorf("columns of %s: %w", table, err)
+					}
+					for _, col := range cols {
+						name := col.Name()
+						if !isTimestampColumn(name) {
+							continue
+						}
+						if err := normalizeColumn(tx.Statement.Context, tx, table, name); err != nil {
+							return fmt.Errorf("normalize %s.%s: %w", table, name, err)
+						}
+					}
+				}
+				return nil
+			},
+		},
 	}
 }
 

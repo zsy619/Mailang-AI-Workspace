@@ -12,13 +12,15 @@ import (
 	botmod "github.com/mailang/mailang-server/internal/modules/bot"
 	convmod "github.com/mailang/mailang-server/internal/modules/conversation"
 	modelmod "github.com/mailang/mailang-server/internal/modules/models"
+	"github.com/mailang/mailang-server/internal/platform/dbtime"
 	"github.com/mailang/mailang-server/internal/platform/security"
 )
 
 func newBotTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/b.db"), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
+		NowFunc: dbtime.Now,
+		Logger:  logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
 		t.Fatalf("open db: %v", err)

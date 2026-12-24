@@ -11,21 +11,23 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
-	botmod "github.com/mailang/mailang-server/internal/modules/bot"
+	"github.com/mailang/mailang-server/internal/modules/bot"
 	convmod "github.com/mailang/mailang-server/internal/modules/conversation"
+	"github.com/mailang/mailang-server/internal/platform/dbtime"
 )
 
 func openConvDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/conv.db"), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
+		NowFunc: dbtime.Now,
+		Logger:  logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
 	if err := db.AutoMigrate(
 		&convmod.Conversation{}, &convmod.Message{}, &convmod.MessagePart{},
-		&botmod.Bot{},
+		&bot.Bot{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}

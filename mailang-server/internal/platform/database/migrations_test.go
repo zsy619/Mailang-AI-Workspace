@@ -12,7 +12,8 @@ import (
 func openTestDB(t *testing.T, dsn string) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(WithSQLitePragmas(dsn)), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
+		NowFunc: UTCNow,
+		Logger:  logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
 		t.Fatalf("open: %v", err)

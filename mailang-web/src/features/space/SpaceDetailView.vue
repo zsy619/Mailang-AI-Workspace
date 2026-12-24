@@ -43,7 +43,11 @@ async function load() {
     const id = String(route.params.id ?? '')
     const ws = await getWorkspace(id)
     const [botData, convData] = await Promise.all([
-      listBots({ workspace_id: id }),
+      // 显式要 200（服务端上限）：这个页面是「这个空间里有什么」的概览，
+      // 用默认的 50 会让第 51 个之后的 Bot 从列表里消失，
+      // 而页面上的 bot_count（来自服务端聚合）会显示真实总数 ——
+      // 列表与计数对不上，看起来就像数据丢了。
+      listBots({ workspace_id: id, limit: 200 }),
       listConversations({ workspace_id: id, limit: 10 }),
     ])
     workspace.value = ws

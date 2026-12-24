@@ -219,10 +219,25 @@ func (s *Service) ListPage(ctx context.Context, workspaceID, q string, limit int
 	// 实测两边都能把「(ws, updated_at DESC, id DESC)」这个索引
 	// 用成覆盖索引（SQLite: COVERING INDEX，PG: Index Only Scan）。
 	//
+	// ## 比较方向与排序方向的关系（一个容易搞反的点）
+	//
+	// 排序是 **DESC**（新的在前），而比较用的是 **<**。
+	// 两者不是矛盾：`ORDER BY updated_at DESC` 把**大**的排前面，
+	// 而 `<` 选出的是**小**的 —— 也就是「比游标更旧」的，
+	// 正好是「排在游标之后」的下一批。实测确认：
+	//
+	//	ORDER BY updated_at DESC, id DESC → bot-0009 … bot-0000
+	//	(updated_at, id) < (ts, 'bot-0005') → bot-0004 … bot-0000
+	//
+	// 边界行**不含**在内（严格小于），所以不会重复。
+	//
+	// **时间戳必须原样绑定文本**（不是 time.Time）—— 见 cursor.SortKeyOf
+	// 的注释：SQLite 比的是字符串，两种格式不等价。
+	//
 	// 非法游标 → 当作没有游标（从头开始）。
 	if fields, err := cursor.Decode(cur); err == nil && len(fields) == 2 {
 		if ts, terr := cursor.DecodeTime(fields[0]); terr == nil {
-			query = query.Where("(updated_at, id) < (?, ?)", ts, fields[1])
+			query = query.Where("(updated_at, id) < (?, ?)", cursor.SortKeyOf(ts), fields[1])
 		}
 	}
 	// 多取一条用于判断「还有下一页」。
