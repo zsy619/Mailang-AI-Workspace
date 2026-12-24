@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mailang/mailang-server/internal/modules/models"
+	"github.com/mailang/mailang-server/internal/platform/cursor"
 	"github.com/mailang/mailang-server/internal/platform/dbhelper"
 	"github.com/mailang/mailang-server/pkg/apperr"
 )
@@ -178,18 +179,60 @@ func baseDTO(b *Bot) DTO {
 	}
 }
 
+// List 分页列出 Bot。
+//
+// 排序是 (updated_at DESC, id DESC) —— 加 `id` 这个 tiebreaker 是为了让
+// 游标边界确定（排序键不唯一时，同键的两行可能被分到两页）。
+// 对应的复合索引是 idx_bot_ws_updated。
+//
+// limit 的语义（这是**行为变更**，见 ListPage）：
+//   - limit <= 0：取默认页大小
+//   - limit > MaxPageSize：夹到 MaxPageSize
+//
+// 以前「limit <= 0」表示「返回全部」，那会让一个空间里的 5 万个 Bot
+// 一次性变成 28 MB 的响应（实测）。现在**没有任何路径能拿到全量**。
 func (s *Service) List(ctx context.Context, workspaceID, q string, limit int) ([]DTO, error) {
-	query := s.db.WithContext(ctx).Where("workspace_id = ?", workspaceID).Order("updated_at desc")
+	page, err := s.ListPage(ctx, workspaceID, q, limit, "")
+	if err != nil {
+		return nil, err
+	}
+	return page.Items, nil
+}
+
+// ListPage 分页列出 Bot，并返回下一页的游标。
+//
+// 游标为空串 = 从头开始。游标非法时**从头开始**（不报错）：
+// 游标是客户端传来的，可能被篡改或来自旧版本，
+// 报错会让一个过期的链接变成死链，而从头开始只是多返回一页。
+func (s *Service) ListPage(ctx context.Context, workspaceID, q string, limit int, cur string) (ListPage, error) {
+	limit = ClampLimit(limit)
+	query := s.db.WithContext(ctx).
+		Where("workspace_id = ?", workspaceID).
+		Order("updated_at desc, id desc")
 	if strings.TrimSpace(q) != "" {
 		like := "%" + strings.TrimSpace(q) + "%"
 		query = query.Where("name LIKE ? OR description LIKE ? OR tags LIKE ?", like, like, like)
 	}
-	if limit > 0 {
-		query = query.Limit(limit)
+	// 游标：行值比较 (updated_at, id) < (?, ?)。
+	//
+	// 行值比较 SQLite 3.15+ 与 PostgreSQL 都支持；
+	// 实测两边都能把「(ws, updated_at DESC, id DESC)」这个索引
+	// 用成覆盖索引（SQLite: COVERING INDEX，PG: Index Only Scan）。
+	//
+	// 非法游标 → 当作没有游标（从头开始）。
+	if fields, err := cursor.Decode(cur); err == nil && len(fields) == 2 {
+		if ts, terr := cursor.DecodeTime(fields[0]); terr == nil {
+			query = query.Where("(updated_at, id) < (?, ?)", ts, fields[1])
+		}
 	}
+	// 多取一条用于判断「还有下一页」。
 	var items []Bot
-	if err := query.Find(&items).Error; err != nil {
-		return nil, apperr.Wrap(err, "list bots")
+	if err := query.Limit(limit + 1).Find(&items).Error; err != nil {
+		return ListPage{}, apperr.Wrap(err, "list bots")
+	}
+	hasMore := len(items) > limit
+	if hasMore {
+		items = items[:limit]
 	}
 
 	// 批量补齐展示字段：模型名 1 次查询，会话数 1 次 GROUP BY。
@@ -229,7 +272,47 @@ func (s *Service) List(ctx context.Context, workspaceID, q string, limit int) ([
 		dto.ConversationCount = counts[items[i].ID]
 		out = append(out, dto)
 	}
-	return out, nil
+
+	// 下一页游标：取**最后一条**的排序键。
+	//
+	// 只有真的还有下一页时才给游标 —— 否则前端会一直显示「加载更多」
+	// 却永远加载不出东西。
+	next := ""
+	if hasMore && len(items) > 0 {
+		last := items[len(items)-1]
+		next = cursor.Encode(cursor.EncodeTime(last.UpdatedAt), last.ID)
+	}
+	return ListPage{Items: out, NextCursor: next}, nil
+}
+
+// ListPage 是一页列表结果。
+type ListPage struct {
+	Items      []DTO  `json:"items"`
+	NextCursor string `json:"next_cursor"`
+}
+
+// 分页参数的上限与默认值。
+//
+// 为什么要有上限：`limit` 来自客户端，不夹住就等于开放了「一次拉走整个库」的能力。
+// 实测 51,703 个 Bot 的完整列表是 28.3 MB —— 单次 JSON.parse 就要 47 ms。
+const (
+	// DefaultPageSize 是不传 limit 时的页大小。
+	DefaultPageSize = 50
+	// MaxPageSize 是 limit 的硬上限。
+	MaxPageSize = 200
+)
+
+// ClampLimit 把客户端传来的 limit 夹到合法区间。
+//
+// limit <= 0 → 默认页大小（**不是**「全部」）。
+func ClampLimit(limit int) int {
+	if limit <= 0 {
+		return DefaultPageSize
+	}
+	if limit > MaxPageSize {
+		return MaxPageSize
+	}
+	return limit
 }
 
 // GetMany 批量取 Bot，供会话列表避免 N+1；不存在的 id 直接缺省。

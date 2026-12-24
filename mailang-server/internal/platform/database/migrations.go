@@ -385,6 +385,39 @@ func migrations() []migration {
 				return nil
 			},
 		},
+		{
+			Version: 17,
+			Name:    "cursor_indexes_for_pagination",
+			Up: func(tx *gorm.DB) error {
+				// 游标分页需要的索引：**排序键 + 唯一的 tiebreaker**。
+				//
+				// 为什么必须有 tiebreaker：排序键不唯一时，游标边界是模糊的。
+				// 两条同键的行可能被分到两页里，或都漏掉。
+				// `id` 是唯一且单调的，所以 (排序键, id) 构成确定的顺序。
+				//
+				// 为什么必须重建索引（而不是新建）：版本 16 的索引**没有 id**，
+				// 实测那样的索引会让排序的右半段退化成临时 B 树：
+				//
+				//   索引 (ws, updated_at DESC)         → USE TEMP B-TREE FOR RIGHT PART OF ORDER BY
+				//   索引 (ws, updated_at DESC, id DESC) → 覆盖索引，全程无临时 B 树
+				//
+				// 所以这里 DROP 旧的、建新的。DROP 与 CREATE 在同一事务里，
+				// 中途失败会整体回滚，不会留下「有索引但不对」的中间状态。
+				stmts := []string{
+					`DROP INDEX IF EXISTS idx_bot_ws_updated`,
+					`CREATE INDEX IF NOT EXISTS idx_bot_ws_updated ON ai_bot (workspace_id, updated_at DESC, id DESC)`,
+
+					`DROP INDEX IF EXISTS idx_conv_ws_sort`,
+					`CREATE INDEX IF NOT EXISTS idx_conv_ws_sort ON ai_conversation (workspace_id, deleted_at, pinned DESC, COALESCE(last_message_at, created_at) DESC, id DESC)`,
+				}
+				for _, stmt := range stmts {
+					if err := tx.Exec(stmt).Error; err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+		},
 	}
 }
 

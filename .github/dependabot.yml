@@ -40,6 +40,19 @@ updates:
     ignore:
       - dependency-name: "golang.org/x/*"
         update-types: ["version-update:semver-minor"]
+      # go.mod 里的 go 指令跨大版本升级（比如 1.23 → 1.25）：
+      # 必须同时升 Dockerfile 的 golang:1.24-alpine 基础镜像，
+      # 否则镜像构建直接失败。这不是依赖管理器能自动判断的，
+      # 所以让它别动 go 指令本身。
+      - dependency-name: "golang.org/x/mod"
+        update-types: ["version-update:semver-minor"]
+      # 本项目用纯 Go 的 glebarez/sqlite（无 CGO）。
+      # gorm.io/driver/sqlite 走 mattn/go-sqlite3，需要 CGO，
+      # 会破坏「CGO_ENABLED=0 静态构建」的前提。
+      - dependency-name: "gorm.io/driver/sqlite"
+      # pgx 的大版本升级常伴随 API 破坏，交由人工判断
+      - dependency-name: "github.com/jackc/pgx/v5"
+        update-types: ["version-update:semver-major"]
 
   # ---- 前端 ----
   - package-ecosystem: npm

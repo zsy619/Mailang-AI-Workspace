@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mailang/mailang-server/internal/modules/bot"
+	"github.com/mailang/mailang-server/internal/platform/cursor"
 	"github.com/mailang/mailang-server/pkg/apperr"
 )
 
@@ -131,20 +132,55 @@ func baseConvDTO(c *Conversation) DTO {
 }
 
 func (s *Service) List(ctx context.Context, workspaceID, botID, q string, limit int) ([]DTO, error) {
+	page, err := s.ListPage(ctx, workspaceID, botID, q, limit, "")
+	if err != nil {
+		return nil, err
+	}
+	return page.Items, nil
+}
+
+// ListPage 分页列出会话，并返回下一页的游标。
+//
+// 排序键是 (pinned DESC, COALESCE(last_message_at, created_at) DESC, id DESC)。
+//
+// 加 `id` 这个 tiebreaker 的原因与 Bot 列表一样：排序键不唯一时，
+// 游标边界是模糊的（同键的两行可能被分到两页或都漏掉）。
+//
+// 游标要编码**三段**：置顶标志、排序时间、id。
+// 置顶排在最前，所以「下一页」的定义也必须带着它：
+// 置顶会话先出，出完了才轮到未置顶的。
+func (s *Service) ListPage(ctx context.Context, workspaceID, botID, q string, limit int, cur string) (ListPage, error) {
+	limit = ClampLimit(limit)
 	query := s.db.WithContext(ctx).Where("workspace_id = ?", workspaceID).
-		Order("pinned desc, COALESCE(last_message_at, created_at) desc")
+		Order("pinned desc, COALESCE(last_message_at, created_at) desc, id desc")
 	if botID != "" {
 		query = query.Where("bot_id = ?", botID)
 	}
 	if strings.TrimSpace(q) != "" {
 		query = query.Where("title LIKE ?", "%"+strings.TrimSpace(q)+"%")
 	}
-	if limit <= 0 || limit > 100 {
-		limit = 30
+	// 游标：行值比较 (pinned, 排序时间, id) < (?, ?, ?)。
+	//
+	// pinned 是布尔（SQLite 存 0/1，PG 存 true/false），
+	// 直接参与行值比较两边都成立。
+	//
+	// 非法游标 → 当作没有游标（从头开始）。
+	if fields, err := cursor.Decode(cur); err == nil && len(fields) == 3 {
+		if ts, terr := cursor.DecodeTime(fields[1]); terr == nil {
+			query = query.Where(
+				"(pinned, COALESCE(last_message_at, created_at), id) < (?, ?, ?)",
+				fields[0] == "1", ts, fields[2],
+			)
+		}
 	}
+	// 多取一条用于判断「还有下一页」。
 	var items []Conversation
-	if err := query.Limit(limit).Find(&items).Error; err != nil {
-		return nil, apperr.Wrap(err, "list conversations")
+	if err := query.Limit(limit + 1).Find(&items).Error; err != nil {
+		return ListPage{}, apperr.Wrap(err, "list conversations")
+	}
+	hasMore := len(items) > limit
+	if hasMore {
+		items = items[:limit]
 	}
 
 	// 批量补齐：Bot 信息 1 次、消息数 1 次 GROUP BY。
@@ -191,7 +227,55 @@ func (s *Service) List(ctx context.Context, workspaceID, botID, q string, limit 
 			out[i].TotalCostMicros = costs[out[i].ID]
 		}
 	}
-	return out, nil
+
+	// 下一页游标：取**最后一条**的排序键。
+	//
+	// 只有真的还有下一页时才给游标 —— 否则前端会一直显示「加载更多」
+	// 却永远加载不出东西。
+	next := ""
+	if hasMore && len(items) > 0 {
+		last := items[len(items)-1]
+		sortTime := last.LastMessageAt
+		if sortTime.IsZero() {
+			sortTime = last.CreatedAt
+		}
+		pinned := "0"
+		if last.Pinned {
+			pinned = "1"
+		}
+		next = cursor.Encode(pinned, cursor.EncodeTime(sortTime), last.ID)
+	}
+	return ListPage{Items: out, NextCursor: next}, nil
+}
+
+// ListPage 是一页会话列表结果。
+type ListPage struct {
+	Items      []DTO  `json:"items"`
+	NextCursor string `json:"next_cursor"`
+}
+
+// 分页参数的上限与默认值。
+//
+// 会话列表的默认页大小比 Bot 小：侧栏与列表页看的是「最近的会话」，
+// 而 Bot 列表是「全部资产」。两者不能用同一个默认值。
+const (
+	// DefaultPageSize 是不传 limit 时的页大小。
+	DefaultPageSize = 30
+	// MaxPageSize 是 limit 的硬上限。
+	MaxPageSize = 100
+)
+
+// ClampLimit 把客户端传来的 limit 夹到合法区间。
+//
+// limit <= 0 → 默认页大小（**不是**「全部」）。
+func ClampLimit(limit int) int {
+	if limit <= 0 {
+		return DefaultPageSize
+	}
+	if limit > MaxPageSize {
+		return MaxPageSize
+	}
+	return limit
 }
 
 // messageCounts 用一条 GROUP BY 代替逐会话 COUNT。

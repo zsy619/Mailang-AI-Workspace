@@ -76,12 +76,15 @@ func (h *Handler) list(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	limit, _ := strconv.Atoi(c.Query("limit"))
-	items, err := h.svc.List(ctx, wsID, c.Query("q"), limit)
+	page, err := h.svc.ListPage(ctx, wsID, c.Query("q"), limit, c.Query("cursor"))
 	if err != nil {
 		response.Error(c, err)
 		return
 	}
-	response.OK(c, map[string]any{"items": items, "next_cursor": nil})
+	// next_cursor 现在是**真的游标**（以前恒为 null）。
+	//
+	// 前端用它做「加载更多」：把游标原样传回，服务端从上次的位置继续。
+	response.OK(c, page)
 }
 
 func (h *Handler) create(ctx context.Context, c *app.RequestContext) {
