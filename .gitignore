@@ -7,17 +7,24 @@
 #   · 能由命令重新生成（依赖、构建产物、缓存）
 #   · 含用户数据或密钥（数据库、附件、备份、.env）
 #   · 编辑器 / 操作系统 / 个人工具产生
+#
+# 作用域约定：**能限定到目录的就限定到目录**。
+# 只有「不管放在哪都是敏感」的规则（.env、*.pem、*.key）才用全局后缀。
+# 全局的 `*.tar.gz` / `*.sha256` 曾是隐患——源码发布包、校验和清单
+# 都是合法文件，不该被无声吞掉，所以备份产物一律挂在 backups/ 下。
 
 # ============ 依赖与构建产物 ============
 node_modules/
 .pnpm-store/
+.vite/
+mailang-web/dist/
+mailang-web/dev-dist/
 dist/
 dist-ssr/
 dev-dist/
 build/
-*.local
 *.tsbuildinfo
-.vite/
+*.local
 
 # Go：编译出的二进制
 mailang-server/bin/
@@ -41,17 +48,30 @@ mailang-server/data/
 #   万一有人把 MAILANG_UPLOAD_DIR 指到别处也能兜住。）
 uploads/
 
-# 备份：里面是「库 + 附件」的完整快照。
-# 通常还是加密的，但加密口令不该跟备份放一起——所以整个目录都不进库。
+# ============ 备份产物 ============
+#
+# 备份是「库 + 附件」的完整快照，通常还是加密的，
+# 但加密口令不该跟备份放一起——所以整个目录都不进库。
+#
+# 限定在 backups/ 之下，而不是全局 *.tar.gz / *.sha256：
+# 备份脚本只会往 backups/ 里写 mailang-<时间戳>.* ，
+# 而源码发布包（*.tar.gz）和校验和清单（*.sha256）在别处是合法文件。
 backups/
-*.db.enc
-*.tar.gz
-*.tar.gz.enc
-*.sha256
+backups/*.db
+backups/*.db-wal
+backups/*.db-shm
+backups/*.dump
+backups/*.tar.gz
+backups/*.tar.gz.enc
+backups/*.db.enc
+backups/*.sha256
+backups/*.wal
+backups/*.shm
 
 # ============ 密钥与本地配置 ============
 #
 # .env 里有真实口令与 token；只提交 .env.example（占位值）。
+# 这几条保持全局——不管放在哪都是敏感信息。
 .env
 .env.*
 !.env.example
@@ -83,6 +103,11 @@ test-results/
 # 恢复演练的临时文件与目录快照
 .pre-restore-*
 *.pre-restore-*
+
+# 补丁残留（冲突解决失败时留下的）
+*.orig
+*.rej
+*.bak
 
 # ============ 编辑器与操作系统 ============
 .DS_Store

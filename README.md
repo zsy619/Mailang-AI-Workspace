@@ -70,20 +70,117 @@ make restore FILE=backups/mailang-xxx.db      # 恢复（需先停止服务）
 
 > 为什么必须有备份：回收站超过保留期会被**永久清理**（`MAILANG_TRASH_RETENTION_DAYS`，默认 30 天），清理不可逆。
 
-### Docker 一键部署
+完整的部署步骤（Docker Compose / 裸机）见下方 [部署](#部署) 章节。
+
+---
+
+## 部署
+
+三种部署形态，按你的环境挑一种。
+
+### 形态一 · Docker Compose（推荐用于生产）
+
+前置：Docker 24+、Docker Compose v2。
 
 ```bash
-# 生产模式会校验安全配置，密钥/token 必须显式提供（未提供则拒绝启动）
-export MAILANG_SECRET_KEY=$(openssl rand -hex 24)
-export MAILANG_AUTH_TOKEN=$(openssl rand -hex 24)
-export MAILANG_ALLOWED_ORIGINS=http://localhost:8080   # 你的实际访问域名
+git clone https://github.com/zsy619/Mailang-AI-Workspace.git
+cd Mailang-AI-Workspace
 
-make up          # PostgreSQL + 后端 + Nginx 前端 → http://localhost:8080
+# 1. 生成生产密钥（下面三个值务必自己生成，别用示例值）
+export MAILANG_SECRET_KEY=$(openssl rand -hex 24)     # 加密 API Key 用
+export MAILANG_AUTH_TOKEN=$(openssl rand -hex 24)     # 接口鉴权用
+export MAILANG_ALLOWED_ORIGINS=https://你的域名        # CORS 白名单，不能含 *
+
+# 2. 起服务（PostgreSQL + 后端 + Nginx 前端）
+make up
+
+# 3. 看日志 / 停止
 make logs
 make down
 ```
 
-开启鉴权后，前端需要携带 token：在浏览器控制台执行 `localStorage.setItem('mailang_token', '<你的 MAILANG_AUTH_TOKEN>')`，或由网关统一注入请求头。
+启动后访问 **http://localhost:8080**。
+
+| 服务 | 端口 | 说明 |
+| --- | --- | --- |
+| Nginx（前端 + API 反代） | `8080` | 唯一对外入口，SSE 走这里 |
+| 后端 Go 服务 | `8787` | 仅容器网络内可达，不对外暴露 |
+| PostgreSQL | `5432` | 仅容器网络内可达 |
+
+**生产模式会拒绝启动**，如果以下任一不满足：
+
+| 校验项 | 要求 |
+| --- | --- |
+| `MAILANG_SECRET_KEY` | ≥16 字符，且不能是 `.env.example` 里的开发占位值 |
+| `MAILANG_AUTH_TOKEN` | ≥16 字符（为空等于所有接口完全开放） |
+| `MAILANG_ALLOWED_ORIGINS` | 逗号分隔的具体来源，不能含 `*` |
+
+> [!IMPORTANT] 鉴权开启后前端必须带 token
+> 在浏览器控制台执行一次：`localStorage.setItem('mailang_token', '<你的 MAILANG_AUTH_TOKEN>')`
+> 或由你的网关统一注入 `Authorization: Bearer <token>` 请求头。
+
+### 形态二 · Docker Compose 换 SQLite
+
+不想装 PostgreSQL 时，编辑 `deployments/docker-compose.yml`，把 `mailang-server` 的环境变量改为：
+
+```yaml
+      MAILANG_DB_DRIVER: sqlite
+      MAILANG_DB_DSN: '/app/data/mailang.db'
+```
+
+并给该服务挂一个持久化卷（否则容器重建后数据全丢）：
+
+```yaml
+    volumes:
+      - mailang-data:/app/data
+```
+
+同时在文件末尾的 `volumes:` 段落里加上：
+
+```yaml
+volumes:
+  pgdata:
+  mailang-data:
+```
+
+> SQLite 模式下**进程内定时备份可用**；PostgreSQL 模式必须靠 `scripts/backup.sh` + 宿主定时任务。
+
+### 形态三 · 裸机运行（开发 / 内网）
+
+前置：**Go 1.23+**、**Node.js 20+**、**pnpm**。
+
+```bash
+make install     # go mod download + pnpm install
+make dev-server  # 终端 A → http://localhost:8787
+make dev-web     # 终端 B → http://localhost:5173
+```
+
+或一键起（等待健康检查通过，Ctrl+C 一起停）：
+
+```bash
+make dev
+```
+
+本地开发默认用 SQLite，**无需数据库、也无需任何 API Key 就能跑通完整对话链路**（内置演示模型）。首次启动自动写入演示数据：1 个空间、3 个 Bot、3 个示例会话、4 个供应商、7 个模型配置。
+
+前端端口若被占用会自动顺延到 5174+，以终端输出为准。
+
+### 生产环境 checklist
+
+上线前逐项确认：
+
+- [ ] `MAILANG_SECRET_KEY` 已替换为随机值（不是 `.env.example` 里的占位值）
+- [ ] `MAILANG_AUTH_TOKEN` 已设置，且前端能带上它
+- [ ] `MAILANG_ALLOWED_ORIGINS` 是你的真实域名，没有 `*`
+- [ ] `MAILANG_BACKUP_PASSPHRASE` 已设置（备份里是**全部对话明文**）
+- [ ] 数据库有持久化卷，重启不丢数据
+- [ ] 定时备份已跑通并验证过能恢复
+- [ ] TLS 在上游（网关 / 反代 / Ingress）终结，HSTS 头才能开启
+
+> [!CAUTION] 备份是明文的
+> 备份文件里包含**全部对话内容**（API Key 倒是 AES-GCM 密文）。
+> `MAILANG_BACKUP_PASSPHRASE` 配了之后备份才会加密。
+> 口令丢了备份就恢复不了——**口令必须和备份分开保管**。
 
 ---
 
@@ -142,12 +239,30 @@ make down
 ```bash
 make dev-server    # Go 后端 (:8787)
 make dev-web       # 前端 (:5173)
+make dev           # 一键起前后端（Ctrl+C 一起停）
 make test          # 后端测试（含 SSE 全链路与取消）
 make lint          # go vet + vue-tsc
 make build         # 构建前后端
 make up / down     # Docker Compose
+make backup        # 备份数据库到 backups/
+make restore FILE=backups/mailang-xxx.db   # 恢复（需先停服务）
 make reset-db      # 删除本地 SQLite，重启后重建演示数据
 ```
+
+---
+
+## CI
+
+`.github/workflows/ci.yml` 在每次 push 与 PR 时跑四件事：
+
+| Job | 内容 |
+| --- | --- |
+| `server` | `go build` + `go vet` + `go test ./...` |
+| `web` | `pnpm typecheck` + `pnpm build` |
+| `hygiene` | 检查数据/备份文件、真实密钥、`.env` 没被跟踪 |
+| `docker` | 构建前后端镜像，验证 Dockerfile 没坏 |
+
+`hygiene` 这一项是给公开仓库加的护栏：仓库里一旦混进 `.db`、`.tar.gz`、`sk-…` 形式的真实 API Key 或 `.env`，CI 会直接失败。
 
 ---
 
@@ -174,6 +289,14 @@ make reset-db      # 删除本地 SQLite，重启后重建演示数据
 | `MAILANG_SECRET_KEY` | dev 占位值 | **生产必须替换**（≥16 字符），用于加密 API Key；沿用默认值会拒绝启动 |
 | `MAILANG_AUTH_TOKEN` | 空 | 设置后所有 `/api/v1/*` 需要 `Authorization: Bearer <token>`；生产必须设置 |
 | `MAILANG_ALLOWED_ORIGINS` | 空 | 逗号分隔的 CORS 白名单；留空仅开发可用（允许跨域但不发送凭据），生产禁止 `*` |
+| `MAILANG_UPLOAD_DIR` | `./data/uploads` | 附件落盘目录；**不在数据库里**，备份会一并打包 |
+| `MAILANG_BACKUP_INTERVAL_HOURS` | `24` | 定时备份间隔（仅 SQLite 进程内）；`0` 关闭 |
+| `MAILANG_BACKUP_DIR` | `../backups` | 备份输出目录 |
+| `MAILANG_BACKUP_KEEP` | `7` | 保留最近 N 份备份 |
+| `MAILANG_BACKUP_PASSPHRASE` | 空 | 备份加密口令；留空 = 不加密（仅开发，生产会警告） |
+| `MAILANG_TRASH_RETENTION_DAYS` | `30` | 回收站保留天数；**过期后永久清理，不可逆** |
+| `MAILANG_RATE_LIMIT` | `on` | 限流开关；普通接口 60/分、生成接口 30/分（按 IP） |
+| `MAILANG_DEV_AUTH` | 未设置 | `off` 可关闭 dev 模式的鉴权（仅在完全可信环境调试） |
 | `VITE_API_BASE` | `/api/v1` | 前端请求前缀（开发态由 Vite proxy 转发） |
 
 ---
