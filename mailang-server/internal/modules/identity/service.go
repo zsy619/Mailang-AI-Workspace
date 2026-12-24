@@ -7,6 +7,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/mailang/mailang-server/internal/platform/dbhelper"
+	"github.com/mailang/mailang-server/internal/platform/reqscope"
 	"github.com/mailang/mailang-server/pkg/apperr"
 )
 
