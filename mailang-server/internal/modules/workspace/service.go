@@ -79,8 +79,9 @@ func (s *Service) SetUsers(u UserResolver) *Service {
 // 真正写回 context 的地方是 HTTP 中间件（router 层）：
 // 它解析一次，往下传的就是带身份的 ctx。
 func (s *Service) CurrentUserID(ctx context.Context) (string, error) {
-	if id, ok := reqscope.CachedUserID(ctx); ok {
-		return id, nil
+	// 本请求已经解析过身份就直接复用。
+	if ident, ok := reqscope.IdentityOf(ctx); ok && ident.UserID != "" {
+		return ident.UserID, nil
 	}
 	if s.users == nil {
 		return "", apperr.Internal("身份模块未接入，无法校验工作空间权限")
