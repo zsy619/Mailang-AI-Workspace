@@ -59,9 +59,12 @@ jobs:
           # 必须用输入框里的 tag 覆盖。
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          # CHANGELOG 里必须存在这个版本的段落，否则发布出去就是无版本说明的包
-          if ! grep -qE "^## \[${TAG}\]" CHANGELOG.md; then
+          # CHANGELOG 里必须存在这个版本的段落，否则发布出去就是无版本说明的包。
+          # 用 grep -F（固定字符串）而不是正则，避开 mawk/grep 的转义差异。
+          if ! grep -qF "## [${TAG}]" CHANGELOG.md; then
             echo "::error::CHANGELOG.md 里没有 ${TAG} 的版本段落"
+            echo "--- CHANGELOG 里的版本段落 ---"
+            grep -n '^## ' CHANGELOG.md || true
             exit 1
           fi
           echo "CHANGELOG 已包含 ${TAG}"
@@ -151,16 +154,25 @@ jobs:
           # 必须用输入框里的 tag 覆盖，否则会拿分支名去比对 CHANGELOG。
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          # 切出 CHANGELOG 里该版本段落的内容作为 release notes
+          # 切出 CHANGELOG 里该版本段落的内容作为 release notes。
+          #
+          # 用 index() 而不是正则匹配 "## [tag]"：
+          # CI 跑的是 mawk，它对正则里的 \[ 处理和 BSD awk 不一致，
+          # 会报 `unterminated regexp` 直接失败（本机 BSD awk 恰好能容忍，
+          # 所以本地验证会放过这个坑）。
+          # index() 是纯字符串查找，没有转义问题。
           awk -v tag="$TAG" '
-            $0 ~ "^## \\[" tag "\\]" { inblock=1; next }
-            inblock && /^## \\[/ { exit }
+            index($0, "## [" tag "]") == 1 { inblock = 1; next }
+            inblock && index($0, "## [") == 1 { exit }
             inblock { print }
           ' CHANGELOG.md > notes.md
           if [ ! -s notes.md ]; then
             echo "::error::没能从 CHANGELOG.md 提取出 ${TAG} 的说明"
+            echo "--- CHANGELOG 里的版本段落 ---"
+            grep -n '^## ' CHANGELOG.md || true
             exit 1
           fi
+          echo "已提取 $(wc -l < notes.md) 行说明"
 
       - name: 发布 Release
         uses: softprops/action-gh-release@v2

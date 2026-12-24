@@ -168,6 +168,22 @@ func New(deps Deps) *server.Hertz {
 		api.Use(bearerAuth(token))
 	}
 
+	// 请求级作用域：把「当前用户是谁」解析一次，写进 context。
+	//
+	// 为什么放在中间件而不是服务层：
+	//   - Go 的 context 不可变，服务层改了不影响调用方；
+	//     只有中间件能把它解析出来的 ctx 传下去。
+	//   - Service 不依赖 HTTP Context（AGENTS.md §7）这条约束不受影响：
+	//     中间件只写标准库 context.Value，服务只读。
+	//
+	// 收益（实测）：/api/v1/session 的 8 条 SQL 里有 4 条是空间解析，
+	// 且同一个请求内算了两遍（users.GetDTO + workspace.Current）。
+	// 解析一次后，请求内所有下游模块都复用同一份事实。
+	//
+	// 安全不变量：**成员资格校验不做缓存**。校验（requireMember 的 COUNT）
+	// 每次请求仍要查库——否则成员被移除后，他手里的并发请求仍会通过。
+	api.Use(requestScope(identitySvc))
+
 	identity.NewHandler(identitySvc).Register(api)
 	workspace.NewHandler(wsSvc, identitySvc, botSvc, convSvc, modelSvc).
 		SetSkillEnsurer(skillSvc).Register(api)

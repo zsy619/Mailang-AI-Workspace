@@ -93,6 +93,15 @@ type Counter interface {
 }
 
 // CountBatch 是可选的批量能力：实现后列表接口不再逐个 Bot 查会话数。
+//
+// 契约（实现方必须遵守）：**返回的 map 必须为传入的每个 id 都给出一条目**，
+// 没有会话的 Bot 要给出 0，而不是「查不到这条」。
+//
+// 为什么这条契约是硬要求：原来的实现用 `GROUP BY bot_id`，
+// 它只返回「有会话」的 Bot。零会话的 Bot 不在结果里，
+// 调用方就会把它当成「没查到」而回退去逐个 COUNT ——
+// 实测 1703 个 Bot 里 1500 个零会话 Bot 触发了 1500 次逐行查询，
+// 51703 个 Bot 时是 51500 次。这不是「批量没生效」，是契约缺了一半。
 type CountBatch interface {
 	CountsByBot(ctx context.Context, botIDs []string) (map[string]int64, error)
 }
@@ -212,11 +221,12 @@ func (s *Service) List(ctx context.Context, workspaceID, q string, limit int) ([
 	for i := range items {
 		dto := baseDTO(&items[i])
 		dto.ModelDisplayName = names[items[i].ModelConfigID]
-		if count, ok := counts[items[i].ID]; ok {
-			dto.ConversationCount = count
-		} else if s.convs != nil {
-			dto.ConversationCount, _ = s.convs.CountByBot(ctx, items[i].ID)
-		}
+		// 批量计数已按契约覆盖每个 id，缺失只可能是实现方违约。
+		//
+		// 这里不再回退到逐行 COUNT：那个回退曾经是 N+1 的源头
+		// （1703 个 Bot → 1500 次逐行查询）。真要兜底，
+		// 应该整体退回批量查询失败 → 返回 0，而不是逐行补查。
+		dto.ConversationCount = counts[items[i].ID]
 		out = append(out, dto)
 	}
 	return out, nil

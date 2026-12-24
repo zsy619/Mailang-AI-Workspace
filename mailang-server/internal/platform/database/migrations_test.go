@@ -146,3 +146,94 @@ func TestMigrationCreatesHotPathIndexes(t *testing.T) {
 		}
 	}
 }
+
+// 版本 16 的排序索引必须真的消掉「临时 B 树排序」。
+//
+// 这条测试锁的是**机制**：索引存在不等于查询用上了它。
+// 排序表达式一旦写错（比如漏掉 deleted_at、或把 COALESCE 换成裸列），
+// 索引还在、查询计划却退回 TEMP B-TREE —— 而索引白建。
+func TestMigration16SortIndexesAvoidTempBTree(t *testing.T) {
+	db := openTestDB(t, t.TempDir()+"/m16.db")
+	if err := Migrate(db); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	cases := []struct {
+		label string
+		sql   string
+	}{
+		{
+			label: "bot list",
+			sql:   `SELECT * FROM ai_bot WHERE workspace_id = 'w' ORDER BY updated_at DESC LIMIT 50`,
+		},
+		{
+			label: "conversation list",
+			sql: `SELECT * FROM ai_conversation WHERE workspace_id = 'w' AND deleted_at IS NULL
+			       ORDER BY pinned DESC, COALESCE(last_message_at, created_at) DESC LIMIT 30`,
+		},
+		{
+			label: "current user",
+			sql:   `SELECT * FROM sys_user ORDER BY created_at ASC, id ASC LIMIT 1`,
+		},
+	}
+	for _, c := range cases {
+		plan := explainPlan(t, db, c.sql)
+		// 注意：SQLite 的临时 B 树提示不止一种形态。
+		// 索引的排序部分对不上时，它说的是
+		// "USE TEMP B-TREE FOR RIGHT PART OF ORDER BY" —— 只查
+		// "USE TEMP B-TREE FOR ORDER BY" 会漏掉这一种，
+		// 于是「索引写错列」这种错误能蒙混过关。
+		if strings.Contains(plan, "USE TEMP B-TREE") {
+			t.Errorf("%s still sorts via temp b-tree:\n%s", c.label, plan)
+		}
+		if !strings.Contains(plan, "USING INDEX") {
+			t.Errorf("%s does not use any index:\n%s", c.label, plan)
+		}
+	}
+}
+
+// explainPlan 返回查询计划的可读文本。
+func explainPlan(t *testing.T, db *gorm.DB, sql string) string {
+	t.Helper()
+	rows, err := db.Raw("EXPLAIN QUERY PLAN " + sql).Rows()
+	if err != nil {
+		t.Fatalf("explain %s: %v", sql, err)
+	}
+	defer rows.Close()
+	var b strings.Builder
+	for rows.Next() {
+		var id, parent, notUsed int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notUsed, &detail); err != nil {
+			t.Fatalf("scan plan: %v", err)
+		}
+		b.WriteString(detail)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// 版本 16 的索引必须存在于真实库里（不只是迁移跑过）。
+func TestMigration16CreatesSortIndexes(t *testing.T) {
+	db := openTestDB(t, t.TempDir()+"/m16b.db")
+	if err := Migrate(db); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	var names []string
+	if err := db.Raw(`SELECT name FROM sqlite_master WHERE type='index'`).Scan(&names).Error; err != nil {
+		t.Fatalf("list indexes: %v", err)
+	}
+	have := make(map[string]struct{}, len(names))
+	for _, n := range names {
+		have[n] = struct{}{}
+	}
+	for _, w := range []string{
+		"idx_bot_ws_updated",
+		"idx_conv_ws_sort",
+		"idx_user_created",
+	} {
+		if _, ok := have[w]; !ok {
+			t.Fatalf("index %s missing; existing=%v", w, names)
+		}
+	}
+}

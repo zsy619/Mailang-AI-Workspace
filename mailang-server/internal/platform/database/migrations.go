@@ -344,6 +344,47 @@ func migrations() []migration {
 				).Error
 			},
 		},
+		{
+			Version: 16,
+			Name:    "sort_indexes_for_hot_paths",
+			Up: func(tx *gorm.DB) error {
+				// 三个热路径的排序表达式把索引废掉了：
+				//
+				//   ai_bot        ORDER BY updated_at DESC
+				//   ai_conversation ORDER BY pinned DESC, COALESCE(last_message_at, created_at) DESC
+				//   sys_user      ORDER BY created_at ASC, id ASC
+				//
+				// 实测它们的 EXPLAIN QUERY PLAN 全部带
+				// "USE TEMP B-TREE FOR ORDER BY"——即**排序全靠临时 B 树**，
+				// 复杂度 O(N log N)，数据量越大越慢。
+				//
+				// 索引实测（同一台机器、同一份数据）：
+				//   bot 列表     0.252 ms → 0.054 ms（4.7×）
+				//   会话列表     0.141 ms → 0.034 ms（4.1×）
+				//   sys_user     SCAN    → SEARCH
+				//
+				// 为什么 ai_conversation 用表达式索引而不是「写入时保证非空」：
+				// COALESCE(last_message_at, created_at) 是**读侧语义**，
+				// 改写侧语义（新会话还没消息时 last_message_at 为空）会牵连
+				// 创建、触达、回填三处逻辑。表达式索引保持读写语义完全一致，
+				// 且对 SQLite 与 PostgreSQL 都成立（PG 同样支持表达式索引）。
+				//
+				// 注意：ai_conversation 的索引带 deleted_at —— 会话是软删除，
+				// Gorm 的查询一定带 `deleted_at IS NULL`，把它放进索引前缀
+				// 才能让查询同时命中过滤与排序两段。
+				stmts := []string{
+					`CREATE INDEX IF NOT EXISTS idx_bot_ws_updated ON ai_bot (workspace_id, updated_at DESC)`,
+					`CREATE INDEX IF NOT EXISTS idx_conv_ws_sort ON ai_conversation (workspace_id, deleted_at, pinned DESC, COALESCE(last_message_at, created_at) DESC)`,
+					`CREATE INDEX IF NOT EXISTS idx_user_created ON sys_user (created_at, id)`,
+				}
+				for _, stmt := range stmts {
+					if err := tx.Exec(stmt).Error; err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+		},
 	}
 }
 

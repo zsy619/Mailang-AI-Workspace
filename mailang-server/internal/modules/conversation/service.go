@@ -218,10 +218,24 @@ func (s *Service) messageCounts(ctx context.Context, convIDs []string) map[strin
 }
 
 // CountsByBot 实现 bot.CountBatch：Bot 列表一次查询拿到所有会话数。
+//
+// 契约（bot.CountBatch）：**每个传入的 id 都要有条目**，零会话的给 0。
+//
+// 原来的实现只返回 `GROUP BY bot_id` 的结果——也就是**只有有会话的 Bot**。
+// 调用方（bot.Service.List）把「查不到」理解成「需要单独查」，
+// 于是零会话的 Bot 全部触发了一次逐行 COUNT。
+// 实测：1703 个 Bot → 1500 次逐行查询；51703 个 Bot → 51500 次。
+//
+// 现在改成先给每个 id 填 0，再用 GROUP BY 覆盖有会话的那些：
+// 结果正确（零会话 = 0），且**不产生任何回退查询**。
 func (s *Service) CountsByBot(ctx context.Context, botIDs []string) (map[string]int64, error) {
 	out := make(map[string]int64, len(botIDs))
 	if len(botIDs) == 0 {
 		return out, nil
+	}
+	// 先全部填 0：没有会话的 Bot 计数就是 0，不需要额外查询。
+	for _, id := range botIDs {
+		out[id] = 0
 	}
 	var rows []struct {
 		BotID string

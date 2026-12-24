@@ -40,7 +40,13 @@ func NewService(db *gorm.DB) *Service { return &Service{db: db} }
 
 // DefaultUser returns the single workspace owner, creating nothing: seeding
 // guarantees it exists on first boot.
+//
+// 若本请求已经解析过身份（HTTP 中间件写入），直接复用——
+// 身份对单个请求是恒定的，重复解析只是浪费一次查询。
 func (s *Service) DefaultUser(ctx context.Context) (*User, error) {
+	if id, ok := reqscope.CachedUserID(ctx); ok {
+		return s.GetByID(ctx, id)
+	}
 	var u User
 	err := s.db.WithContext(ctx).Order("created_at asc").First(&u).Error
 	if err != nil {
