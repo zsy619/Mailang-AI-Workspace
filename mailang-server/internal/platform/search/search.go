@@ -34,12 +34,6 @@ import (
 	"strings"
 )
 
-// MinTrigramRunes 是 trigram 粗筛的最小查询长度。
-//
-// trigram 按 3 个**字符**切窗口，所以查询串少于 3 个字符时
-// 索引里没有任何词条能匹配 —— 用了也是白用，反而多一次子查询。
-const MinTrigramRunes = 3
-
 // LikePattern 把用户输入转成 `LIKE` 的模式串。
 //
 // 必须转义 `%` `_` `\`：否则用户输入 `100%` 会变成通配符，

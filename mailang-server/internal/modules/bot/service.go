@@ -86,8 +86,6 @@ type Service struct {
 	skills SkillBinder
 	// actor 记录「谁改的」；可为 nil。
 	actor ActorProvider
-	// searchIdx 缓存「搜索粗筛索引是否可用」（每实例一份，不跨库共享）。
-	searchIdx searchIndexState
 }
 
 // Counter avoids importing the conversation package (which imports bot).

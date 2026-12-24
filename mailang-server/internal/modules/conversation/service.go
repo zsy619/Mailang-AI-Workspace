@@ -157,7 +157,7 @@ func (s *Service) ListPage(ctx context.Context, workspaceID, botID, q string, li
 		query = query.Where("bot_id = ?", botID)
 	}
 	if strings.TrimSpace(q) != "" {
-		query = query.Where("title LIKE ?", "%"+strings.TrimSpace(q)+"%")
+		query = s.applySearch(ctx, query, q)
 	}
 	// 游标：行值比较 (pinned, 排序时间, id) < (?, ?, ?)。
 	//
