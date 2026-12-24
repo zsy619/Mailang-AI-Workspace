@@ -2,7 +2,12 @@
 # 纯 Go SQLite 驱动（glebarez/sqlite），因此不需要 CGO / gcc。
 #
 # 运行时以非 root 用户 mailang（uid 10001）启动。
-FROM golang:1.24-alpine AS builder
+#
+# ---- 多架构构建策略 ----
+# Go 支持交叉编译，builder 阶段钉在 $BUILDPLATFORM（宿主架构）上，
+# 用 GOARCH=$TARGETARCH 产出目标架构的二进制。QEMU 只需跑最终的 alpine
+# 镜像层（几乎不耗 CPU），不必模拟整个 Go 编译过程。
+FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS builder
 
 WORKDIR /src
 
@@ -11,7 +16,9 @@ COPY mailang-server/go.mod mailang-server/go.sum ./
 RUN go mod download
 
 COPY mailang-server/ ./
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/mailang-server ./cmd/api
+# 交叉编译：GOOS/GOARCH 由 buildx 注入，产出目标架构的静态二进制。
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags "-s -w" -o /out/mailang-server ./cmd/api
 
 FROM alpine:3.20
 

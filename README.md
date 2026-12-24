@@ -175,6 +175,24 @@ docker pull ghcr.io/zsy619/mailang-ai-workspace-web:0.1.0
 > 所以镜像名是 `mailang-ai-workspace-server` / `-web`。
 > 要用官方镜像，把 compose 里的 `build:` 换成 `image:` 即可。
 
+### 多架构镜像怎么构建的
+
+两个镜像都支持 `linux/amd64` 与 `linux/arm64`（同一个 tag 拉下来自动选对架构）。
+
+构建方式做过一次调整：最初让 buildx 在**每个架构上各跑一遍**完整构建，
+arm64 走 QEMU 模拟执行 `pnpm install` + `vite build`，单次要 25 分钟以上，
+而且构建缓存基本不命中。
+
+现在的做法：
+
+| 镜像 | 做法 |
+|---|---|
+| 后端 | Go 交叉编译（`GOARCH=$TARGETARCH`），编译器跑在宿主架构上 |
+| 前端 | builder 阶段钉在 `$BUILDPLATFORM`，产物是架构无关的静态文件 |
+
+QEMU 于是只用来跑最终的镜像层（几乎不耗 CPU）。实测本地多架构构建：
+后端 36 秒、前端 59 秒。
+
 ### 形态三 · 裸机运行（开发 / 内网）
 
 前置：**Go 1.23+**、**Node.js 20+**、**pnpm**。
@@ -293,6 +311,18 @@ make reset-db      # 删除本地 SQLite，重启后重建演示数据
 | `docker` | 构建前后端镜像，验证 Dockerfile 没坏 |
 
 `hygiene` 这一项是给公开仓库加的护栏：仓库里一旦混进 `.db`、`.tar.gz`、`sk-…` 形式的真实 API Key 或 `.env`，CI 会直接失败。
+
+### 其他工作流
+
+| 工作流 | 触发 | 作用 |
+| --- | --- | --- |
+| `release.yml` | 打 `v*` tag | 校验 → 构建多架构镜像推 GHCR → 生成 Release |
+| `dependabot-approve.yml` | Dependabot 开/更新 PR | 自动 approve（需配 GitHub App，未配则跳过） |
+
+Dependabot 自动 approve 需要两个仓库 Secret：`DEPENDABOT_APP_ID` 与
+`DEPENDABOT_APP_PRIVATE_KEY`。**不配也不会报错**，工作流会直接跳过。
+注意 `GITHUB_TOKEN` 不能用来 approve PR（GitHub 禁止工作流自我授权），
+所以必须用 App 的 installation token。
 
 ---
 

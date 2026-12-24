@@ -1,0 +1,71 @@
+name: Dependabot 自动 approve
+
+# 给 Dependabot 的 PR 自动加 approve 评审。
+#
+# 为什么用 GITHUB_TOKEN 不行：GitHub 禁止 GITHUB_TOKEN 批准 PR
+# （防止工作流自我授权绕过审查）。所以必须配一个 GitHub App 的
+# installation token，权限只要 pull-requests: write 就够。
+#
+# 配置步骤：
+#   1. 建一个 GitHub App（只勾 pull_requests: write 权限）并安装到本仓库
+#   2. 把 App 的 private key 和 app id 存成仓库 Secret：
+#        DEPENDABOT_APP_ID
+#        DEPENDABOT_APP_PRIVATE_KEY
+#   3. 没有配 Secret 时本工作流会直接跳过（不会失败）
+#
+# 注意：自动 approve **不等于**自动合并。分支保护里没有开
+# required_reviews，所以 approve 只是给个信号，真正合并仍然走人。
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+    branches: [master]
+
+permissions:
+  pull-requests: write
+  contents: read
+
+jobs:
+  approve:
+    name: 自动 approve 依赖更新
+    runs-on: ubuntu-latest
+    # 没有配置 App 凭据就跳过，不报错
+    if: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && secrets.DEPENDABOT_APP_ID != '' }}
+    steps:
+      - name: 生成 App 安装令牌
+        id: token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.DEPENDABOT_APP_ID }}
+          private-key: ${{ secrets.DEPENDABOT_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: 确认 PR 是依赖更新
+        id: check
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          # 只有 Dependabot 自己的分支才放行，避免误 approve 别人的 PR
+          case "$HEAD_REF" in
+            dependabot/*) echo "ok=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "ok=false" >> "$GITHUB_OUTPUT"; echo "分支名不匹配 dependabot/*，跳过"; exit 0 ;;
+          esac
+
+      - name: 提交 approve 评审
+        if: steps.check.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr review "$PR_NUMBER" --approve \
+            --body "依赖更新自动 approve。合并前请确认 CI 全绿。"
+
+      - name: 打标签便于识别
+        if: steps.check.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr edit "$PR_NUMBER" --add-label dependencies || true

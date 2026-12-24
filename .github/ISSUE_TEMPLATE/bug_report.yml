@@ -1,0 +1,83 @@
+---
+name: Bug 报告
+description: 报告一个可复现的缺陷
+title: "[Bug] "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！为了让问题能被快速定位，请填写下面的信息。
+
+        > 如果是**数据丢失**或**安全漏洞**，请直接看下面的「安全漏洞」模板，
+        > 那类问题我们会优先处理。
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 出问题的版本（tag 或 commit）
+      placeholder: "v0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: 出问题的模块
+      options:
+        - 后端 API（Go）
+        - 前端界面（Vue）
+        - 对话与流式输出
+        - 附件与图片
+        - 备份与恢复
+        - 部署与 Docker
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么
+      description: 期望的行为 vs 实际的行为
+      placeholder: |
+        期望：把图片拖进输入框后，能在消息气泡里看到缩略图
+        实际：图片发出去了，但气泡里只显示一个裂图
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      description: 从头开始怎么操作能触发
+      placeholder: |
+        1. 进入「设置 → 模型」，把模型切到 claude-sonnet-4-5
+        2. 新建一个会话，上传一张 3000 万像素的 PNG
+        3. 发消息「这张图里有什么」
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / 报错
+      description: |
+        后端日志：`make logs`，或直接运行时终端里的输出。
+        浏览器报错：F12 → Console。
+      render: shell
+  - type: textarea
+    id: environment
+    attributes:
+      label: 环境
+      description: |
+        - 部署方式：Docker Compose / 裸机
+        - 数据库：SQLite / PostgreSQL
+        - 操作系统与版本
+      render: yaml
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 补充确认
+      options:
+        - label: 我已确认这是全新版本遇到的问题（不是旧版本正常、新版本坏掉）
+        - label: 我已搜索过现有 issue，没有重复
+        - label: 我没有在 issue 里粘贴任何 API Key 或真实对话内容

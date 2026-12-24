@@ -97,6 +97,8 @@
 - 分支保护：master 必须通过 4 个 CI check；禁止 force push / 删除分支；要求线性历史
 - 容器运行时零特权：前端 nginx 以 uid 101 运行、监听 8080 非特权端口；后端以 uid 10001 运行
 - 依赖更新自动化：Dependabot 每周检查 Go / pnpm / GitHub Actions，只开 PR 不自动合并
+- 多架构镜像构建提速：Go 交叉编译 + 前端静态产物复用，多架构从 25 分钟降到约 1 分钟
+- Issue 模板：Bug 报告 / 功能请求 / 安全漏洞 三套表单
 
 [未发布]: https://github.com/zsy619/Mailang-AI-Workspace/compare/v0.1.0...HEAD
 [v0.1.0]: https://github.com/zsy619/Mailang-AI-Workspace/releases/tag/v0.1.0

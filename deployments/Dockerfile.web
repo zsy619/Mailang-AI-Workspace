@@ -7,7 +7,18 @@
 #   · 以 nginx 用户（uid 101）启动 → 进程本身无特权
 #   · 主配置去掉 `user` 指令 → 非 root 启动时该指令本身就是报错来源
 #   · 修正临时目录与日志目录属主 → 否则非 root 下无法写
-FROM node:22-alpine AS builder
+#
+# ---- 多架构构建策略 ----
+# 前端产物是**架构无关的静态文件**（HTML/JS/CSS），没有必要在每个架构上
+# 各跑一遍 `pnpm install` + `vite build`。在 QEMU 模拟下跑 arm64 的前端
+# 构建极慢（实测单架构 >25 分钟），而且构建缓存几乎不命中。
+#
+# 做法：builder 阶段钉在 $BUILDPLATFORM（宿主架构，amd64）上跑，
+# 只有最终产物阶段用 $TARGETPLATFORM。QEMU 于是只用来跑 nginx 镜像层
+# （几乎不耗 CPU），而不是跑 Node 构建。
+#
+# 关键前提：builder 的输出必须是架构无关的。dist/ 里只有静态资源，成立。
+FROM --platform=$BUILDPLATFORM node:22-alpine AS builder
 
 WORKDIR /src
 RUN corepack enable
