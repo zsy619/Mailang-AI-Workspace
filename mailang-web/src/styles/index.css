@@ -322,6 +322,17 @@ body {
   color: var(--ml-text);
   overflow-wrap: anywhere;
 }
+/**
+ * 流式期：只写纯文本，必须保留换行与缩进。
+ *
+ * `textContent` 在普通块元素里会把换行折叠成空格 —— 那样流式输出会挤成一坨，
+ * 比不渲染 Markdown 更糟。`pre-wrap` 保留换行，同时仍然自动折行。
+ *
+ * 为什么不用 <pre>：<pre> 默认不折行（长行会横向滚动）。
+ */
+.ml-prose-plain {
+  white-space: pre-wrap;
+}
 .ml-prose > *:first-child {
   margin-top: 0;
 }

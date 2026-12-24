@@ -51,6 +51,10 @@ func Open(cfg *config.Config) (*gorm.DB, error) {
 	}
 	assignUUIDs(db)
 
+	if err := configurePool(db, cfg.DBDriver); err != nil {
+		return nil, err
+	}
+
 	if cfg.DBDriver != "postgres" {
 		// DSN 里的 pragma 是尽力而为：如果库被其他工具以 rollback 模式创建过，
 		// 这里会显式校正并在失败时给出可诊断的错误，而不是静默降级。
