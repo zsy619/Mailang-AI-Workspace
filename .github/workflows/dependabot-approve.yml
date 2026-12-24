@@ -19,7 +19,6 @@ name: Dependabot 自动 approve
 on:
   pull_request_target:
     types: [opened, synchronize, reopened]
-    branches: [master]
 
 permissions:
   pull-requests: write
@@ -29,12 +28,12 @@ jobs:
   approve:
     name: 自动 approve 依赖更新
     runs-on: ubuntu-latest
-    # 这里**只能**用 github context。
-    # secrets 在 job 级 if 里不可用（GitHub 的限制），引用了会让整个
-    # 工作流在求值阶段就失败、连 job 都不会创建。
-    # 所以 job 级只判「是不是 Dependabot 开的 PR」，
-    # Secret 是否存在放到 step 级再判。
-    if: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
+    # 这里**只能**用 github context：
+    #   · secrets 在 job 级 if 里不可用（GitHub 限制），引用了会让整个
+    #     工作流在求值阶段就失败、连 job 都不会创建
+    #   · 也**不要**在表达式里写 'dependabot[bot]' 这种带方括号的字面量，
+    #     用 startsWith 更稳
+    if: ${{ startsWith(github.event.pull_request.user.login, 'dependabot') }}
     steps:
       - name: 检查是否配置了 App 凭据
         id: check-secret
@@ -54,7 +53,7 @@ jobs:
       - name: 生成 App 安装令牌
         id: token
         if: steps.check-secret.outputs.ready == 'true'
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@v1
         with:
           app-id: ${{ secrets.DEPENDABOT_APP_ID }}
           private-key: ${{ secrets.DEPENDABOT_APP_PRIVATE_KEY }}
