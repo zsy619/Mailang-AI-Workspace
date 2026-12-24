@@ -54,7 +54,7 @@ jobs:
       - name: 生成 App 安装令牌
         id: token
         if: steps.check-secret.outputs.ready == 'true'
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.DEPENDABOT_APP_ID }}
           private-key: ${{ secrets.DEPENDABOT_APP_PRIVATE_KEY }}
