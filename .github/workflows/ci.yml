@@ -24,8 +24,8 @@ jobs:
       run:
         working-directory: mailang-server
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           # go.mod 声明 go 1.23，Dockerfile 用 1.24；这里取 1.24 以覆盖两者
           go-version: '1.24'
@@ -41,11 +41,11 @@ jobs:
       run:
         working-directory: mailang-web
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
         with:
           version: 10
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: pnpm
@@ -59,7 +59,7 @@ jobs:
     name: 仓库卫生检查
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: 检查是否有数据/备份文件被跟踪
         run: |
@@ -94,7 +94,7 @@ jobs:
     name: Docker 镜像构建
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: 构建后端镜像
         run: docker build -f deployments/Dockerfile.server -t mailang-server:ci .
       - name: 构建前端镜像
