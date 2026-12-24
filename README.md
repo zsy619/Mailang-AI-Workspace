@@ -274,6 +274,7 @@ make dev
 │   ├── design-system.md
 │   ├── architecture.md
 │   ├── database.md
+│   ├── troubleshooting.md       # 排错手册（按现象查）
 │   └── roadmap.md
 ├── deployments/                 # Dockerfile.server / Dockerfile.web / nginx.conf / compose
 ├── AGENTS.md                    # AI 编程规范
@@ -390,151 +391,23 @@ make reset-db      # 删除本地 SQLite，重启后重建演示数据
 
 ## 排错
 
-下面每一条都是本项目**实际踩过**的坑，不是从模板里抄的。按「现象」查。
+完整清单在 **[mailang-docs/troubleshooting.md](mailang-docs/troubleshooting.md)** ——
+按「你在终端里真正看到的那句话」组织，每条都标注了原因与怎么办。
 
-### 启动与部署
+最常撞上的几个：
 
-**服务拒绝启动，日志说配置校验失败**
-
-`MAILANG_ENV=prod` 时有三项硬校验，不满足直接退出：
-
-| 变量 | 要求 |
+| 现象 | 原因一句话 |
 | --- | --- |
-| `MAILANG_SECRET_KEY` | ≥16 字符，且不能是 `.env.example` 里的开发占位值 |
-| `MAILANG_AUTH_TOKEN` | ≥16 字符（为空等于所有接口完全开放） |
-| `MAILANG_ALLOWED_ORIGINS` | 逗号分隔的具体域名，不能含 `*` |
+| 服务拒绝启动，配置校验失败 | 生产模式三项硬校验：`SECRET_KEY` / `AUTH_TOKEN` / `ALLOWED_ORIGINS` |
+| nginx 容器起来就退出 | `proxy_pass` 静态主机名在**启动时**解析，后端没就绪就 `[emerg]` |
+| 前端能开但接口全 401 | `<img src>` 之类的请求带不上 Bearer，要 `localStorage` 存 token |
+| 恢复备份后图片 404 | 附件不在库里，只恢复 `.db` 等于丢附件 |
+| 构建报 `requires go >= 1.2X.0` | `go.mod` 的 go 指令高于 Dockerfile 基镜像 |
+| CI 报 `unterminated regexp` | CI 是 mawk，与 macOS 的 BWK awk 转义行为不同 |
+| 镜像构建 20 分钟以上 | 没走交叉编译，QEMU 在每个架构上跑全量构建 |
+| push 403 但 `gh auth status` 正常 | gitconfig 把 github.com 指给了 `gh`，而它读的环境变量 token 缺写权限 |
 
-```bash
-openssl rand -hex 24   # 生成密钥
-export MAILANG_SECRET_KEY=<上面生成的值>
-```
-
-**nginx 容器启动就崩，日志 `host not found in upstream "mailang-server"`**
-
-nginx 在**启动时**解析 `proxy_pass` 里的静态主机名。后端容器还没就绪就退出，
-`depends_on` 只保证启动顺序、不保证后端能接受连接。
-
-仓库里的 `deployments/nginx.conf` 已经改好了（用变量 + `resolver 127.0.0.11`
-把解析推迟到请求时）。如果你是改过配置后重现的，检查这两行是否还在。
-
-**nginx 报 `[emerg] getpwnam("nginx") failed` 或权限相关错误**
-
-容器已改为非 root 运行（nginx uid 101）。主配置里**不能**有 `user nginx;` 指令
-——非 root 启动时该指令本身就是报错源。Dockerfile 里已用 `sed` 删掉它。
-
-**后端首次上传图片报 EACCES**
-
-`MAILANG_UPLOAD_DIR` 指向的目录必须存在且属主正确。Dockerfile 已预建
-`/app/data/uploads` 并 `chown` 给 mailang 用户；自己改路径时要一并处理。
-
-**前端能开但所有接口 401**
-
-开了 `MAILANG_AUTH_TOKEN` 之后，浏览器要带上它：
-
-```js
-// 浏览器控制台执行一次
-localStorage.setItem('mailang_token', '<你的 MAILANG_AUTH_TOKEN>')
-```
-
-**`make dev` 起前端时端口变成 5174**
-
-5173 被别的项目占了，Vite 自动顺延。以终端输出为准，不是错误。
-
-### 数据库与迁移
-
-**报 `go: go.mod requires go >= 1.2X.0`**
-
-`go.mod` 的 go 指令高于 Dockerfile 的基础镜像版本（`golang:1.24-alpine`）。
-两者必须同步升。这正是不让 Dependabot 自动提 `go` 指令跨大版本的原因。
-
-**Docker 构建上下文过大 / 构建很慢**
-
-确认 `.dockerignore` 生效。它排除了 `node_modules`、`dist`、`data`、`backups` 等。
-
-**本地 SQLite 想重置**
-
-```bash
-make reset-db   # 删库，重启后重建演示数据
-```
-
-### 备份与恢复
-
-**备份文件是明文的，里面有全部对话**
-
-`MAILANG_BACKUP_PASSPHRASE` 没配。生产环境该变量未设置会拒绝启动；
-开发环境只打警告。
-
-**恢复时报口令错误 / 解不开**
-
-备份口令与备份文件必须**分开保管**。口令丢了，那份备份就永远恢复不了
-（分块 AES-GCM，没有后门）。
-
-**恢复后历史图片全 404**
-
-只恢复了 `.db`，漏了附件。附件不在数据库里，是磁盘文件。用 `scripts/backup.sh`
-做的备份会把两者打成同一个 tar.gz；手工备份时别忘了 `MAILANG_UPLOAD_DIR`。
-
-**回收站里的东西突然没了**
-
-`MAILANG_TRASH_RETENTION_DAYS`（默认 30 天）到期会**永久清理，不可逆**。
-备份是你唯一的退路。
-
-### 附件与图片
-
-**消息气泡里图片显示成裂图**
-
-附件下载接口需要 `Authorization: Bearer`，而 `<img src>` 带不上请求头。
-前端用「带 token fetch → blob URL」解决。如果你自己写了渲染，要照这个做，
-不要把 token 放进查询串。
-
-**图片上传后被拒绝，提示模型不支持视觉**
-
-模型的视觉能力位没声明。在「设置 → 模型」里确认该模型配了 Vision 能力，
-或换一个支持视觉的模型。
-
-**照片存成 PNG 后反而变大了**
-
-PNG 对照片压缩率极差。服务端已做处理：无 alpha 通道时自动转 JPEG。
-如果你绕过服务端缩放自己存图，会遇到这个问题。
-
-### CI 与发布
-
-**工作流在启动阶段就失败（`startup_failure`），日志是空的**
-
-两种可能：
-
-1. `jobs.<id>.if` 里引用了 `secrets` —— GitHub 不允许，整个工作流在求值阶段就失败、
-   连 job 都不创建。Secret 检查要放到 step 级。
-2. 用了 `pull_request_target` 且被平台拒（本仓库实测如此，详见上方 CI 一章）。
-
-**CI 的 shell 脚本报 `unterminated regexp`**
-
-CI 跑的是 **mawk**，不是 macOS 的 BWK awk。`\[` 这类转义在两者行为不同。
-在本机能过不代表 CI 能过。用 `index()` 之类的纯字符串查找，避开正则转义。
-
-**多架构镜像构建极慢（20 分钟以上）**
-
-如果 Dockerfile 让前端/QEMU 模拟跑构建。仓库里的两个 Dockerfile 已改为
-`--platform=$BUILDPLATFORM` 构建 + `GOARCH` 交叉编译（实测从 25 分钟降到约 1 分钟）。
-自己改 Dockerfile 时注意保持这个模式。
-
-**推送到 GitHub 报 403，但 `gh auth status` 显示已登录**
-
-`~/.gitconfig` 里可能给 github.com 指定了 `gh auth git-credential`，而 `gh` 读的
-环境变量 `GITHUB_TOKEN` 可能是个缺 `Contents: write` 的 token。检查：
-
-```bash
-printf 'protocol=https\nhost=github.com\n\n' | git credential fill
-```
-
-返回的密码与钥匙串里那枚是否一致？不一致就切换 helper：
-
-```bash
-git config --local credential.https://github.com.helper ''
-git config --local --add credential.https://github.com.helper osxkeychain
-```
-
----
+搜不到东西（子串搜索语义、trigram 退路）也单独有一节。
 
 ## P0 验收
 
