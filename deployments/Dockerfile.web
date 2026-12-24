@@ -38,6 +38,8 @@ USER nginx
 
 EXPOSE 8080
 
+# liveness：只证明 nginx 能应答，不依赖后端。
+# （后端挂掉时容器应该保持 running 由编排层决定，而不是自己退出。）
 HEALTHCHECK --interval=20s --timeout=3s --retries=5 \
   CMD wget -qO- http://127.0.0.1:8080/_nginx_alive || exit 1
 

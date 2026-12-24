@@ -35,7 +35,8 @@ ENV MAILANG_ENV=prod \
     MAILANG_DB_DRIVER=postgres \
     MAILANG_UPLOAD_DIR=/app/data/uploads
 
+# liveness：只证明进程能应答，不依赖数据库。数据库抖动时不该重启进程。
 HEALTHCHECK --interval=20s --timeout=3s --retries=5 \
-  CMD wget -qO- http://127.0.0.1:8787/healthz || exit 1
+  CMD wget -qO- http://127.0.0.1:8787/livez || exit 1
 
 CMD ["/app/mailang-server"]

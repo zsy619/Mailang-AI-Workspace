@@ -32,6 +32,13 @@ services:
       MAILANG_AUTH_TOKEN: '${MAILANG_AUTH_TOKEN:?生产必须设置，openssl rand -hex 24}'
       # 逗号分隔的具体来源；不能含 *（生产校验会拒绝启动）
       MAILANG_ALLOWED_ORIGINS: '${MAILANG_ALLOWED_ORIGINS:-http://localhost:8080}'
+      # 附件落盘目录（图片不在数据库里，必须单独持久化）
+      MAILANG_UPLOAD_DIR: /app/data/uploads
+    volumes:
+      # 附件持久化：容器重建后历史图片才不会 404。
+      # 数据库在 PostgreSQL 里（pgdata 卷），附件在磁盘上，
+      # 两者是独立的两份数据，备份时会被打成同一个 tar.gz。
+      - attachments:/app/data/uploads
     depends_on:
       postgres:
         condition: service_healthy
@@ -50,3 +57,4 @@ services:
 
 volumes:
   pgdata:
+  attachments:

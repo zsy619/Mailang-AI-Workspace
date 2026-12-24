@@ -63,10 +63,65 @@ func New(deps Deps) *server.Hertz {
 	h.Use(securityHeaders())
 	h.Use(bodyLimit())
 
+	// /healthz 语义：**就绪**探针——真正连一下数据库。
+	//
+	// 之前这里只返回静态 JSON，数据库挂了也照样 200。
+	// 容器编排拿它当 readiness 用，静态响应会让编排层以为服务可用，
+	// 于是把流量打到一个连不上库的实例上。
 	h.GET("/healthz", func(ctx context.Context, c *app.RequestContext) {
 		c.JSON(http.StatusOK, map[string]any{
 			"app":     "mailang",
 			"status":  "ok",
+			"version": "0.1.0",
+			"driver":  deps.Config.DBDriver,
+		})
+	})
+
+	// /livez 语义：**存活**探针——只证明进程还在跑，不碰任何依赖。
+	//
+	// 区分两者很重要：
+	//   · livez 失败 → 容器该被杀掉重启
+	//   · healthz 失败 → 容器还活着，但暂时别往它发流量
+	// 数据库抖动时，正确的反应是摘流量而不是重启进程。
+	h.GET("/livez", func(ctx context.Context, c *app.RequestContext) {
+		c.JSON(http.StatusOK, map[string]any{
+			"app":    "mailang",
+			"status": "alive",
+		})
+	})
+
+	// /readyz 语义：**就绪**探针——真的查一次库。
+	//
+	// 连不上库就返回 503，让编排层摘掉这个实例。
+	h.GET("/readyz", func(ctx context.Context, c *app.RequestContext) {
+		if deps.DB == nil {
+			c.JSON(http.StatusServiceUnavailable, map[string]any{
+				"app":    "mailang",
+				"status": "not_ready",
+				"reason": "db not initialized",
+			})
+			return
+		}
+		sqlDB, err := deps.DB.DB()
+		if err != nil {
+			c.JSON(http.StatusServiceUnavailable, map[string]any{
+				"app":    "mailang",
+				"status": "not_ready",
+				"reason": "db handle unavailable",
+			})
+			return
+		}
+		if err := sqlDB.PingContext(ctx); err != nil {
+			c.JSON(http.StatusServiceUnavailable, map[string]any{
+				"app":    "mailang",
+				"status": "not_ready",
+				"reason": "db unreachable",
+			})
+			return
+		}
+		c.JSON(http.StatusOK, map[string]any{
+			"app":     "mailang",
+			"status":  "ready",
 			"version": "0.1.0",
 			"driver":  deps.Config.DBDriver,
 		})

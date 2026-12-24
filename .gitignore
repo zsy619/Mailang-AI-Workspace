@@ -109,6 +109,9 @@ test-results/
 *.rej
 *.bak
 
+# 本地探测/实验脚本（不进库）
+scratch/
+
 # ============ 编辑器与操作系统 ============
 .DS_Store
 Thumbs.db

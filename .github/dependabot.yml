@@ -1,0 +1,94 @@
+# Dependabot 配置
+# 定期检查依赖更新，并自动开 PR。
+#
+# 为什么不自动合并：本项目 CI 里有「仓库卫生检查」和「Docker 镜像构建」
+# 两个 job，依赖升级是否安全有时需要人判断（例如 Go 版本升级会影响
+# Dockerfile 里的 golang:1.24-alpine 基础镜像）。所以只开到开 PR，
+# 合并交给人。
+
+version: 2
+
+updates:
+  # ---- Go 后端 ----
+  - package-ecosystem: gomod
+    directory: /mailang-server
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+      - go
+    commit-message:
+      prefix: "build(deps)"
+    groups:
+      # 同一模块的小版本放一起，避免 PR 刷屏
+      gorm:
+        patterns:
+          - "gorm.io/*"
+      hertz:
+        patterns:
+          - "github.com/cloudwego/*"
+      golang-x:
+        patterns:
+          - "golang.org/x/*"
+    # Go 的依赖更新有时会顺带升 go.mod 的 go 指令，
+    # 而 Dockerfile 固定了 golang:1.24-alpine——版本跳太大会直接构建失败。
+    # 这种情况让 PR 失败、由人决定要不要连带升基础镜像。
+    ignore:
+      - dependency-name: "golang.org/x/*"
+        update-types: ["version-update:semver-minor"]
+
+  # ---- 前端 ----
+  - package-ecosystem: npm
+    directory: /mailang-web
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+      - frontend
+    commit-message:
+      prefix: "build(deps)"
+    groups:
+      # 同一生态的包一起升，避免 lockfile 反复冲突
+      vue:
+        patterns:
+          - "vue"
+          - "vue-router"
+          - "pinia"
+      shiki:
+        patterns:
+          - "shiki"
+          - "@shikijs/*"
+      tooling:
+        patterns:
+          - "vite"
+          - "@vitejs/*"
+          - "vue-tsc"
+          - "typescript"
+          - "tailwindcss"
+          - "@tailwindcss/*"
+
+  # ---- GitHub Actions ----
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Shanghai
+    labels:
+      - dependencies
+      - ci
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      actions:
+        patterns:
+          - "*"

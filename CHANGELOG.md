@@ -71,6 +71,11 @@
 - Anthropic 工具调用支持
 - OpenAI 兼容协议的多模态与工具线格式
 
+### 新增 · 可观测性
+
+- 健康检查端点拆分语义：`/livez`（存活，不碰库）、`/readyz`（就绪，真的 ping 库，连不上返回 503）、`/healthz`（保留向后兼容）
+- 容器 `HEALTHCHECK` 打 `/livez`，编排层 readinessProbe 应打 `/readyz`
+
 ### 修复
 
 - 重新生成守卫：避免同一条用户消息被重复生成
@@ -89,6 +94,9 @@
 - 后端 17 个包测试全绿，`go vet` / `gofmt` 干净
 - 前端 `pnpm typecheck` + `pnpm build` 干净
 - CI：Go build/vet/test、Web typecheck/build、仓库卫生检查、Docker 镜像构建四个 job
+- 分支保护：master 必须通过 4 个 CI check；禁止 force push / 删除分支；要求线性历史
+- 容器运行时零特权：前端 nginx 以 uid 101 运行、监听 8080 非特权端口；后端以 uid 10001 运行
+- 依赖更新自动化：Dependabot 每周检查 Go / pnpm / GitHub Actions，只开 PR 不自动合并
 
 [未发布]: https://github.com/zsy619/Mailang-AI-Workspace/compare/v0.1.0...HEAD
 [v0.1.0]: https://github.com/zsy619/Mailang-AI-Workspace/releases/tag/v0.1.0

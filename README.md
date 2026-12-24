@@ -145,6 +145,23 @@ volumes:
 
 > SQLite 模式下**进程内定时备份可用**；PostgreSQL 模式必须靠 `scripts/backup.sh` + 宿主定时任务。
 
+### 附件存储位置
+
+附件（图片）**不在数据库里**，是磁盘上的文件。默认位置由 `MAILANG_UPLOAD_DIR` 决定。
+
+compose 里已经挂好了持久化卷：
+
+| 服务 | 容器路径 | 卷 |
+| --- | --- | --- |
+| `mailang-server` | `/app/data/uploads` | `attachments` |
+| `postgres` | `/var/lib/postgresql/data` | `pgdata` |
+
+所以 PostgreSQL 模式下，**附件和数据库是两个独立的卷** —— 备份时会被打成同一个 tar.gz 一起带走，但平时各自独立存在。
+
+> [!WARNING] 换了 compose 配置记得重建卷
+> 加卷之后旧容器里的数据不会自动迁移。需要的话先备份再重建：
+> `docker compose -f deployments/docker-compose.yml down` → `make up`。
+
 ### 形态三 · 裸机运行（开发 / 内网）
 
 前置：**Go 1.23+**、**Node.js 20+**、**pnpm**。
@@ -298,6 +315,19 @@ make reset-db      # 删除本地 SQLite，重启后重建演示数据
 | `MAILANG_RATE_LIMIT` | `on` | 限流开关；普通接口 60/分、生成接口 30/分（按 IP） |
 | `MAILANG_DEV_AUTH` | 未设置 | `off` 可关闭 dev 模式的鉴权（仅在完全可信环境调试） |
 | `VITE_API_BASE` | `/api/v1` | 前端请求前缀（开发态由 Vite proxy 转发） |
+
+### 健康检查端点
+
+| 路径 | 语义 | 行为 |
+| --- | --- | --- |
+| `GET /livez` | **存活**（liveness） | 只证明进程还能应答，不碰数据库 |
+| `GET /readyz` | **就绪**（readiness） | 真的 ping 一次数据库；连不上返回 `503` |
+| `GET /healthz` | 兼容 | 静态 JSON，等价于旧的 `/healthz`，保持向后兼容 |
+
+> [!NOTE] 为什么要分开
+> 数据库抖动时，正确的反应是**摘掉这个实例的流量**，而不是重启进程。
+> 一个探针混用两种语义，就只能二选一地做错。
+> 容器 `HEALTHCHECK` 打的是 `/livez`；编排层的 readinessProbe 应打 `/readyz`。
 
 ---
 
