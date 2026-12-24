@@ -42,7 +42,8 @@ services:
       context: ..
       dockerfile: deployments/Dockerfile.web
     ports:
-      - '8080:80'
+      # 容器内 nginx 监听 8080（非特权端口，以非 root 用户运行）
+      - '8080:8080'
     depends_on:
       - mailang-server
     restart: unless-stopped

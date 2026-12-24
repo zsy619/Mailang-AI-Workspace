@@ -1,5 +1,7 @@
 # 麦浪 AI Workspace · 后端镜像
 # 纯 Go SQLite 驱动（glebarez/sqlite），因此不需要 CGO / gcc。
+#
+# 运行时以非 root 用户 mailang（uid 10001）启动。
 FROM golang:1.24-alpine AS builder
 
 WORKDIR /src
@@ -13,18 +15,25 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/mailang-server ./c
 
 FROM alpine:3.20
 
-RUN apk add --no-cache ca-certificates tzdata && adduser -D -H -u 10001 mailang
+RUN apk add --no-cache ca-certificates tzdata && \
+    adduser -D -H -u 10001 mailang && \
+    # 附件目录（MAILANG_UPLOAD_DIR 默认 ./data/uploads）需要提前存在且属主正确，
+    # 否则非 root 启动后第一次上传就会 EACCES。
+    mkdir -p /app/data/uploads && \
+    chown -R mailang:mailang /app
+
 WORKDIR /app
 
 COPY --from=builder /out/mailang-server /app/mailang-server
-RUN mkdir -p /app/data && chown -R mailang:mailang /app
 
+# 从这里起，容器里没有以 root 运行的进程
 USER mailang
 EXPOSE 8787
 
 ENV MAILANG_ENV=prod \
     MAILANG_HTTP_ADDR=:8787 \
-    MAILANG_DB_DRIVER=postgres
+    MAILANG_DB_DRIVER=postgres \
+    MAILANG_UPLOAD_DIR=/app/data/uploads
 
 HEALTHCHECK --interval=20s --timeout=3s --retries=5 \
   CMD wget -qO- http://127.0.0.1:8787/healthz || exit 1
