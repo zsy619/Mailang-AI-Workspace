@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import {
   Check,
+  Coins,
   Cpu,
   Image,
   KeyRound,
@@ -16,6 +17,7 @@ import {
 
 import PageHeader from '@/components/layout/PageHeader.vue'
 import ModalDialog from '@/components/ui/ModalDialog.vue'
+import PriceDialog from './components/PriceDialog.vue'
 import {
   createConfig,
   createProvider,
@@ -29,6 +31,7 @@ import {
 } from './api'
 import type { ModelCategory, ModelConfig, ModelConfigInput, ModelInfo, Provider, ProviderInput } from '@/lib/types'
 import { MODEL_CATEGORIES, categoryLabel, categoryOf, configsByCategory } from '@/lib/models'
+import { formatUnitPrice, isPriced } from '@/lib/cost'
 import { useAppStore } from '@/stores/app'
 import { useToast } from '@/lib/toast'
 
@@ -46,6 +49,8 @@ const editing = ref<ModelConfig | null>(null)
 const saving = ref(false)
 const testingId = ref<string | null>(null)
 const deleting = ref<ModelConfig | null>(null)
+const priceTarget = ref<ModelConfig | null>(null)
+const priceOpen = ref(false)
 const customModel = ref(false)
 
 const providerDialogOpen = ref(false)
@@ -263,6 +268,11 @@ async function removeProvider() {
   }
 }
 
+function openPrice(cfg: ModelConfig) {
+  priceTarget.value = cfg
+  priceOpen.value = true
+}
+
 onMounted(() => void load())
 watch(() => app.revision, () => void load())
 </script>
@@ -369,6 +379,21 @@ watch(() => app.revision, () => void load())
                   {{ cfg.api_key_set ? cfg.api_key_hint : '未配置 API Key' }}
                 </span>
                 <span v-if="categoryOf(cfg) === 'chat'">Temp {{ cfg.temperature }}</span>
+                <button
+                  v-if="categoryOf(cfg) === 'chat'"
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded px-1 -mx-1 transition hover:bg-hover hover:text-ink"
+                  :title="isPriced(cfg.price_input, cfg.price_output)
+                    ? '参考单价（元 / 百万 token），点击修改'
+                    : '未配置单价，点击填写'"
+                  @click="openPrice(cfg)"
+                >
+                  <Coins :size="11" />
+                  <template v-if="isPriced(cfg.price_input, cfg.price_output)">
+                    入 {{ formatUnitPrice(cfg.price_input) }} · 出 {{ formatUnitPrice(cfg.price_output) }} /M
+                  </template>
+                  <template v-else>未定价</template>
+                </button>
               </div>
             </div>
 
@@ -569,4 +594,6 @@ watch(() => app.revision, () => void load())
       </div>
     </Teleport>
   </div>
+
+    <PriceDialog v-model="priceOpen" :config="priceTarget" @updated="load" />
 </template>

@@ -29,7 +29,14 @@ func (h *Handler) Register(g *route.RouterGroup) {
 	g.GET("/conversations/:id", h.get)
 	g.PATCH("/conversations/:id", h.update)
 	g.DELETE("/conversations/:id", h.delete)
+	g.POST("/conversations/:id/restore", h.restore)
+	g.DELETE("/conversations/:id/purge", h.purge)
+	g.GET("/conversations/deleted", h.listDeleted)
+	// 清空回收站。静态段 deleted 优先于 :id，需在加载时确认路由不冲突。
+	g.DELETE("/conversations/deleted", h.purgeAll)
 	g.GET("/conversations/:id/messages", h.messages)
+	g.POST("/messages/:id/review", h.review)
+	g.GET("/reviews/pending", h.pendingReviews)
 }
 
 func (h *Handler) workspaceID(ctx context.Context, c *app.RequestContext) (string, error) {
@@ -129,6 +136,89 @@ func (h *Handler) delete(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	response.OK(c, map[string]any{"deleted": true})
+}
+
+func (h *Handler) restore(ctx context.Context, c *app.RequestContext) {
+	dto, err := h.svc.Restore(ctx, c.Param("id"))
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	response.OK(c, dto)
+}
+
+func (h *Handler) purgeAll(ctx context.Context, c *app.RequestContext) {
+	ws, err := h.ws.Default(ctx)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	n, err := h.svc.PurgeAll(ctx, ws.ID)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	response.OK(c, map[string]any{"purged": n})
+}
+
+func (h *Handler) purge(ctx context.Context, c *app.RequestContext) {
+	if err := h.svc.Purge(ctx, c.Param("id")); err != nil {
+		response.Error(c, err)
+		return
+	}
+	response.OK(c, map[string]any{"purged": true})
+}
+
+func (h *Handler) listDeleted(ctx context.Context, c *app.RequestContext) {
+	ws, err := h.ws.Default(ctx)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	items, err := h.svc.ListDeleted(ctx, ws.ID, limit)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	response.OK(c, map[string]any{"items": items})
+}
+
+type reviewInput struct {
+	Status string `json:"status"`
+	Note   string `json:"note"`
+}
+
+func (h *Handler) review(ctx context.Context, c *app.RequestContext) {
+	var in reviewInput
+	if !response.Bind(c, &in) {
+		return
+	}
+	reviewer := ""
+	if user, err := h.users.DefaultUser(ctx); err == nil {
+		reviewer = user.ID
+	}
+	dto, err := h.svc.SetReview(ctx, c.Param("id"), in.Status, reviewer, in.Note)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	response.OK(c, dto)
+}
+
+func (h *Handler) pendingReviews(ctx context.Context, c *app.RequestContext) {
+	ws, err := h.ws.Default(ctx)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	items, err := h.svc.ListPendingReviews(ctx, ws.ID, limit)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	response.OK(c, map[string]any{"items": items, "count": len(items)})
 }
 
 func (h *Handler) messages(ctx context.Context, c *app.RequestContext) {

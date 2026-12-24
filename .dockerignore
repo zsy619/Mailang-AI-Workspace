@@ -4,6 +4,7 @@
 **/dist
 **/bin
 **/data
+backups
 **/*.db
 **/*.sqlite
 **/.DS_Store

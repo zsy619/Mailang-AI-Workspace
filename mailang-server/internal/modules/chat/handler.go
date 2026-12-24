@@ -3,12 +3,14 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/route"
 	"github.com/hertz-contrib/sse"
 
 	"github.com/mailang/mailang-server/internal/modules/workspace"
+	"github.com/mailang/mailang-server/pkg/apperr"
 	"github.com/mailang/mailang-server/pkg/response"
 )
 
@@ -38,6 +40,8 @@ func (h *Handler) Register(g *route.RouterGroup) {
 	g.POST("/conversations/:id/messages/stream", h.stream)
 	g.POST("/conversations/:id/messages", h.send)
 	g.POST("/runs/:id/cancel", h.cancel)
+	g.GET("/runs/:id", h.getRun)
+	g.GET("/conversations/:id/runs", h.listRuns)
 }
 
 func (h *Handler) stream(ctx context.Context, c *app.RequestContext) {
@@ -92,6 +96,39 @@ func (h *Handler) send(ctx context.Context, c *app.RequestContext) {
 		"user_message":      userMsg,
 		"assistant_message": assistantMsg,
 	})
+}
+
+func (h *Handler) getRun(ctx context.Context, c *app.RequestContext) {
+	store, ok := h.svc.RunStore()
+	if !ok {
+		response.Error(c, apperr.BadRequest("运行记录未启用"))
+		return
+	}
+	run, err := store.Get(ctx, c.Param("id"))
+	if err != nil {
+		response.Error(c, apperr.NotFound("run not found"))
+		return
+	}
+	response.OK(c, toRunDTO(run))
+}
+
+func (h *Handler) listRuns(ctx context.Context, c *app.RequestContext) {
+	store, ok := h.svc.RunStore()
+	if !ok {
+		response.Error(c, apperr.BadRequest("运行记录未启用"))
+		return
+	}
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	runs, err := store.ListByConversation(ctx, c.Param("id"), limit)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	out := make([]RunDTO, 0, len(runs))
+	for i := range runs {
+		out = append(out, toRunDTO(&runs[i]))
+	}
+	response.OK(c, map[string]any{"items": out})
 }
 
 func (h *Handler) cancel(ctx context.Context, c *app.RequestContext) {

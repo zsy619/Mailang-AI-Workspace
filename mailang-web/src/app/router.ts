@@ -72,10 +72,22 @@ export const router = createRouter({
           meta: { title: '模型设置' },
         },
         {
+          path: 'settings/skills',
+          name: 'settings-skills',
+          component: () => import('@/features/skill/SkillView.vue'),
+          meta: { title: 'Skill' },
+        },
+        {
           path: 'settings/profile',
           name: 'settings-profile',
           component: () => import('@/features/settings/ProfileView.vue'),
           meta: { title: '个人设置' },
+        },
+        {
+          path: 'settings/maintenance',
+          name: 'settings-maintenance',
+          component: () => import('@/features/settings/MaintenanceView.vue'),
+          meta: { title: '数据维护' },
         },
       ],
     },

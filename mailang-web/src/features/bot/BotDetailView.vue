@@ -15,6 +15,8 @@ import PageHeader from '@/components/layout/PageHeader.vue'
 import Avatar from '@/components/ui/Avatar.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import BotForm from './components/BotForm.vue'
+import BotSkillPicker from './components/BotSkillPicker.vue'
+import BotVersionHistory from './components/BotVersionHistory.vue'
 import { deleteBot, getBot, updateBot } from './api'
 import { createConversation, listConversations } from '@/features/chat/api'
 import { listConfigs } from '@/features/settings/api'
@@ -37,6 +39,8 @@ const loading = ref(true)
 const saving = ref(false)
 const starting = ref(false)
 const confirmDelete = ref(false)
+// 保存后递增，驱动版本历史列表刷新（保存会产生新版本）。
+const revisionRefreshKey = ref(0)
 const loadError = ref<string | null>(null)
 
 async function bootstrap() {
@@ -62,6 +66,7 @@ async function bootstrap() {
       max_tokens: botData.max_tokens,
       welcome_message: botData.welcome_message,
       allow_tools: botData.allow_tools,
+      require_review: botData.require_review,
       tags: botData.tags,
     }
     if (route.query.new === '1') await startChat()
@@ -80,12 +85,39 @@ async function save() {
   saving.value = true
   try {
     bot.value = await updateBot(botId, form.value)
+    revisionRefreshKey.value++
     app.bump()
     toast.success('已保存')
   } catch (err) {
     toast.error((err as Error).message)
   } finally {
     saving.value = false
+  }
+}
+
+// 回滚后 Bot 的配置变了，要重新拉一遍表单，
+// 否则页面会显示旧值，而库里已经是回滚后的值。
+async function onRestored() {
+  try {
+    const fresh = await getBot(botId)
+    bot.value = fresh
+    form.value = {
+      name: fresh.name,
+      avatar: fresh.avatar,
+      description: fresh.description,
+      system_prompt: fresh.system_prompt,
+      model_config_id: fresh.model_config_id,
+      image_model_config_id: fresh.image_model_config_id,
+      video_model_config_id: fresh.video_model_config_id,
+      temperature: fresh.temperature,
+      max_tokens: fresh.max_tokens,
+      welcome_message: fresh.welcome_message,
+      allow_tools: fresh.allow_tools,
+      require_review: fresh.require_review,
+      tags: fresh.tags,
+    }
+  } catch (err) {
+    toast.error((err as Error).message)
   }
 }
 
@@ -181,6 +213,10 @@ onMounted(() => void bootstrap())
 
         <BotForm v-model="form" :configs="configs" />
 
+        <BotSkillPicker :bot-id="botId" @changed="revisionRefreshKey++" />
+
+        <BotVersionHistory :bot-id="botId" :refresh-key="revisionRefreshKey" @restored="onRestored" />
+
         <section class="mt-8 border-t border-line pt-6">
           <h3 class="mb-3 text-[length:calc(13px*var(--ml-font-scale))] font-semibold text-ink">最近会话</h3>
           <div v-if="!conversations.length" class="rounded-xl border border-dashed border-line px-4 py-6 text-center text-[length:calc(12.5px*var(--ml-font-scale))] text-dim2">
@@ -212,7 +248,8 @@ onMounted(() => void bootstrap())
         <div class="relative z-10 w-full max-w-[400px] rounded-2xl border border-line bg-surface p-5 shadow-[var(--ml-shadow-lift)]">
           <h3 class="text-[length:calc(15px*var(--ml-font-scale))] font-semibold text-ink">删除 {{ bot?.name }}？</h3>
           <p class="mt-1.5 text-[length:calc(12.5px*var(--ml-font-scale))] leading-[var(--ml-lh-relaxed)] text-dim">
-            Bot 配置将被删除。历史会话会保留，但无法再基于该 Bot 发起新对话。
+            Bot 配置将被<span class="font-medium text-ink">永久删除，无法恢复</span>。
+            历史会话会保留（含当时的 Bot 名称与头像），但无法再基于该 Bot 发起新对话。
           </p>
           <div class="mt-5 flex justify-end gap-2">
             <button type="button" class="ml-btn" @click="confirmDelete = false">取消</button>

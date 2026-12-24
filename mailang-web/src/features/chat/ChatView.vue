@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Check,
   MessageSquarePlus,
+  Activity,
   MoreHorizontal,
   Pencil,
   Sparkles,
@@ -17,14 +18,16 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import ChatInput from './components/ChatInput.vue'
 import ChatMessage from './components/ChatMessage.vue'
 import ModelSelector from './components/ModelSelector.vue'
+import RunDetailDrawer from './components/RunDetailDrawer.vue'
 import TurnNavigator from './components/TurnNavigator.vue'
-import { deleteConversation, getConversation, updateConversation } from './api'
+import { deleteConversation, getConversation, setMessageReview, updateConversation } from './api'
 import { useChat } from './composables/useChat'
 import { getBot } from '@/features/bot/api'
 import { listConfigs } from '@/features/settings/api'
 import type { Bot, Conversation, ModelConfig, TurnItem } from '@/lib/types'
 import { configsByCategory } from '@/lib/models'
 import { useAppStore } from '@/stores/app'
+import { formatCostCompact } from '@/lib/cost'
 import { useToast } from '@/lib/toast'
 
 const route = useRoute()
@@ -50,6 +53,8 @@ const scrollEl = ref<HTMLElement | null>(null)
 const inputRef = ref<InstanceType<typeof ChatInput> | null>(null)
 
 const menuOpen = ref(false)
+const runDrawerOpen = ref(false)
+const runRefreshKey = ref(0)
 const renaming = ref(false)
 const titleDraft = ref('')
 const confirmDelete = ref(false)
@@ -112,8 +117,27 @@ function jumpTo(id: string) {
   activeTurnId.value = id
 }
 
+// 会话累计成本：后端已在会话 DTO 里聚合，流式结束后会重新拉取。
+// 会话累计成本：已落库的聚合值 + 本轮还没重新拉取的部分。
+const sessionCost = computed(() =>
+  formatCostCompact((conversation.value?.total_cost_micros ?? 0) + chat.lastCostMicros.value),
+)
+
 const currentModelName = computed(
   () => configs.value.find((c) => c.id === selectedConfigId.value)?.display_name ?? '',
+)
+
+/**
+ * 当前选中的模型能不能读图。
+ *
+ * 用能力位判断，而不是「试了再说」：让用户先传图、再被后端 400，
+ * 是白白浪费一次上传与等待。
+ *
+ * 找不到配置时按「不支持」处理（保守）：宁可禁用按钮，
+ * 也不要让用户传完才发现不能用。
+ */
+const currentModelSupportsVision = computed(
+  () => configs.value.find((c) => c.id === selectedConfigId.value)?.capabilities?.vision === true,
 )
 
 const suggestions = computed(() => {
@@ -189,6 +213,8 @@ watch(
       // The server is authoritative: re-sync once the run ends so the rendered
       // transcript always matches what was persisted (including dropped deltas).
       await chat.load(conversationId.value)
+      await refreshConversation()
+      runRefreshKey.value += 1
       app.bump()
       if (conversation.value?.title === '新对话') await refreshConversation()
     }
@@ -227,9 +253,23 @@ watch([selectedConfigId, selectedImageConfigId, selectedVideoConfigId], () => {
   void persistConversationModels()
 })
 
-async function onSend(content: string) {
-  await chat.send(conversationId.value, content, selectedConfigId.value || undefined)
+async function onSend(content: string, attachmentIds: string[] = []) {
+  await chat.send(conversationId.value, content, selectedConfigId.value || undefined, attachmentIds)
   if (conversation.value?.title === '新对话') await refreshConversation()
+}
+
+async function onReview(messageId: string, payload: { status: 'accepted' | 'rejected'; note: string }) {
+  try {
+    const updated = await setMessageReview(messageId, payload.status, payload.note)
+    const index = chat.messages.value.findIndex((m) => m.id === messageId)
+    if (index >= 0) {
+      chat.messages.value[index].review_status = updated.review_status
+      chat.messages.value[index].reviewed_at = updated.reviewed_at
+    }
+    toast.success(payload.status === 'accepted' ? '已采纳' : '已驳回')
+  } catch (err) {
+    toast.error((err as Error).message)
+  }
 }
 
 async function onRegenerate(messageId: string) {
@@ -345,6 +385,7 @@ onBeforeUnmount(() => {
         </div>
         <p class="truncate text-[length:var(--ml-fs-chat-meta)] text-dim2">
           {{ bot?.name || conversation?.bot_name }} · {{ bot?.description || 'AI 助手' }}
+          <span class="ml-1 text-dim2">· 累计 {{ sessionCost }}</span>
         </p>
       </div>
 
@@ -363,6 +404,15 @@ onBeforeUnmount(() => {
         :disabled="chat.streaming.value"
         label="视频"
       />
+      <button
+        type="button"
+        class="ml-btn ml-btn-sm text-dim"
+        title="运行详情：每次生成的模型、用量、成本与失败原因"
+        @click="runDrawerOpen = true"
+      >
+        <Activity :size="14" />
+        <span class="hidden sm:inline">运行</span>
+      </button>
       <button type="button" class="ml-btn ml-btn-sm text-dim" title="在同一 Bot 下新建会话" @click="newConversation">
         <MessageSquarePlus :size="14" />
         <span class="hidden sm:inline">新会话</span>
@@ -385,7 +435,7 @@ onBeforeUnmount(() => {
             <Pencil :size="13" /> 重命名会话
           </button>
           <button type="button" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[length:calc(12.5px*var(--ml-font-scale))] text-red-500 transition hover:bg-hover" @click="confirmDelete = true; menuOpen = false">
-            <Trash2 :size="13" /> 删除会话
+            <Trash2 :size="13" /> 移入回收站
           </button>
         </div>
       </div>
@@ -453,6 +503,7 @@ onBeforeUnmount(() => {
                 :streaming="chat.streaming.value && index === chat.messages.value.length - 1 && msg.role === 'assistant'"
                 :can-regenerate="msg.role === 'assistant' && !chat.streaming.value && index === chat.messages.value.length - 1"
                 @regenerate="onRegenerate(msg.id)"
+                @review="onReview(msg.id, $event)"
               />
             </div>
           </div>
@@ -469,6 +520,7 @@ onBeforeUnmount(() => {
           :streaming="chat.streaming.value"
           :disabled="loading || !!loadError"
           :model-name="currentModelName"
+          :vision-enabled="currentModelSupportsVision"
           @send="onSend"
           @stop="chat.stop()"
         />
@@ -476,17 +528,23 @@ onBeforeUnmount(() => {
     </template>
 
     <!-- delete confirm -->
+    <RunDetailDrawer
+      v-model="runDrawerOpen"
+      :conversation-id="conversationId"
+      :refresh-key="runRefreshKey"
+    />
+
     <Teleport to="body">
       <div v-if="confirmDelete" class="fixed inset-0 z-50 flex items-center justify-center p-4">
         <div class="fixed inset-0 bg-black/30 backdrop-blur-[2px]" @click="confirmDelete = false" />
         <div class="relative z-10 w-full max-w-[400px] rounded-2xl border border-line bg-surface p-5 shadow-[var(--ml-shadow-lift)]">
           <h3 class="text-[length:calc(15px*var(--ml-font-scale))] font-semibold text-ink">删除这个会话？</h3>
           <p class="mt-1.5 text-[length:calc(12.5px*var(--ml-font-scale))] leading-[var(--ml-lh-relaxed)] text-dim">
-            「{{ conversation?.title }}」及其全部消息将被永久删除，无法恢复。
+            「{{ conversation?.title }}」将移入回收站，消息与历史都会保留，可随时恢复。
           </p>
           <div class="mt-5 flex justify-end gap-2">
             <button type="button" class="ml-btn" @click="confirmDelete = false">取消</button>
-            <button type="button" class="ml-btn ml-btn-danger" @click="removeConversation">删除</button>
+            <button type="button" class="ml-btn ml-btn-danger" @click="removeConversation">移入回收站</button>
           </div>
         </div>
       </div>

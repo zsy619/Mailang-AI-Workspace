@@ -25,8 +25,9 @@ type fixture struct {
 	convs       *convmod.Service
 	conv        *convmod.Conversation
 	wsID        string
-	badConfigID string
+	providerID  string
 	db          *gorm.DB
+	badConfigID string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -41,7 +42,7 @@ func newFixture(t *testing.T) *fixture {
 	if err := db.AutoMigrate(
 		&idmod.User{}, &wsmod.Workspace{}, &wsmod.Member{},
 		&modelmod.Provider{}, &modelmod.Model{}, &modelmod.ModelConfig{},
-		&botmod.Bot{}, &convmod.Conversation{}, &convmod.Message{}, &convmod.MessagePart{},
+		&botmod.Bot{}, &botmod.Revision{}, &convmod.Conversation{}, &convmod.Message{}, &convmod.MessagePart{},
 		&Run{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -58,6 +59,8 @@ func newFixture(t *testing.T) *fixture {
 	model := &modelmod.Model{
 		ID: uuid.NewString(), ProviderID: provider.ID,
 		ModelCode: "mailang-demo", DisplayName: "麦浪演示模型", Capabilities: "streaming",
+		// 给测试模型一个单价，这样成本链路可以被断言（真实演示模型是免费的）。
+		PriceInput: 3, PriceOutput: 9,
 	}
 	cfg := &modelmod.ModelConfig{
 		ID: uuid.NewString(), WorkspaceID: ws.ID, ProviderID: provider.ID, ModelID: model.ID,
@@ -110,6 +113,7 @@ func newFixture(t *testing.T) *fixture {
 		conv:        conv,
 		wsID:        ws.ID,
 		badConfigID: badCfg.ID,
+		providerID:  provider.ID,
 		db:          db,
 	}
 }
@@ -277,4 +281,84 @@ func safeIndex(items []string, i int) string {
 		return items[i]
 	}
 	return "<missing>"
+}
+
+// 成本必须在落库时写成快照：调价后历史账单不能漂移。
+func TestStreamPersistsCostSnapshot(t *testing.T) {
+	f := newFixture(t)
+
+	if err := f.svc.Stream(
+		context.Background(),
+		f.conv.ID,
+		StreamInput{Content: "成本快照检查"},
+		func(string, any) error { return nil },
+	); err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+
+	msgs, _, err := f.convs.Messages(context.Background(), f.conv.ID, "", 10)
+	if err != nil {
+		t.Fatalf("Messages: %v", err)
+	}
+	assistant := msgs[len(msgs)-1]
+	if assistant.TokenUsage == nil || assistant.TokenUsage.TotalTokens == 0 {
+		t.Fatalf("token usage missing: %+v", assistant.TokenUsage)
+	}
+
+	want := int64(assistant.TokenUsage.PromptTokens)*3 + int64(assistant.TokenUsage.CompletionTokens)*9
+	if assistant.CostMicros != want {
+		t.Fatalf("cost = %d, want %d (prompt=%d*3 + completion=%d*9)",
+			assistant.CostMicros, want,
+			assistant.TokenUsage.PromptTokens, assistant.TokenUsage.CompletionTokens)
+	}
+
+	// 同一会话的总成本必须等于该消息成本（只有一条 assistant）。
+	conv, err := f.convs.GetDTO(context.Background(), f.conv.ID)
+	if err != nil {
+		t.Fatalf("GetDTO: %v", err)
+	}
+	if conv.TotalCostMicros != want {
+		t.Fatalf("conversation total = %d, want %d", conv.TotalCostMicros, want)
+	}
+}
+
+// 免费模型（单价 0）应记 0，而不是留空或报错。
+func TestStreamFreeModelRecordsZeroCost(t *testing.T) {
+	f := newFixture(t)
+
+	freeModel := &modelmod.Model{
+		ID: uuid.NewString(), ProviderID: f.providerID,
+		ModelCode: "free-model", DisplayName: "免费模型", Capabilities: "streaming",
+		PriceInput: 0, PriceOutput: 0,
+	}
+	freeCfg := &modelmod.ModelConfig{
+		ID: uuid.NewString(), WorkspaceID: f.wsID, ProviderID: f.providerID, ModelID: freeModel.ID,
+		ModelCode: "free-model", DisplayName: "免费模型", Enabled: true, MaxTokens: 1024,
+	}
+	for _, row := range []any{freeModel, freeCfg} {
+		if err := f.db.Create(row).Error; err != nil {
+			t.Fatalf("seed %T: %v", row, err)
+		}
+	}
+
+	if err := f.svc.Stream(
+		context.Background(),
+		f.conv.ID,
+		StreamInput{Content: "免费模型", ModelConfigID: freeCfg.ID},
+		func(string, any) error { return nil },
+	); err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+
+	msgs, _, err := f.convs.Messages(context.Background(), f.conv.ID, "", 10)
+	if err != nil {
+		t.Fatalf("Messages: %v", err)
+	}
+	assistant := msgs[len(msgs)-1]
+	if assistant.TokenUsage == nil || assistant.TokenUsage.TotalTokens == 0 {
+		t.Fatalf("expected tokens for free model: %+v", assistant.TokenUsage)
+	}
+	if assistant.CostMicros != 0 {
+		t.Fatalf("free model cost = %d, want 0", assistant.CostMicros)
+	}
 }

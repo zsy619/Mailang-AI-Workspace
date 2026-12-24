@@ -28,11 +28,108 @@ func (p *OpenAIProvider) Name() string     { return "OpenAI 兼容" }
 
 type openAIRequest struct {
 	Model       string          `json:"model"`
-	Messages    []Message       `json:"messages"`
+	Messages    []openAIMessage `json:"messages"`
+	Tools       []openAITool    `json:"tools,omitempty"`
 	Stream      bool            `json:"stream"`
 	Temperature float64         `json:"temperature,omitempty"`
 	MaxTokens   int             `json:"max_tokens,omitempty"`
 	StreamOpts  *openAIStreamOp `json:"stream_options,omitempty"`
+}
+
+// openAIMessage 是出站消息的线上格式。
+//
+// 关键点：assistant 的 tool_calls 必须是 {"function":{"name","arguments"}} 嵌套结构，
+// 而内部 Message.ToolCalls 是扁平字段。缺这一层转换，第二轮请求会被供应商拒绝。
+type openAIMessage struct {
+	Role string `json:"role"`
+	// Content 是 any 而不是 string：纯文本消息发字符串，
+	// 带图片的消息发 [{type:"text"},{type:"image_url"}] 数组。
+	//
+	// 为什么不统一发数组：部分 OpenAI 兼容实现（本地 vLLM、老版 Ollama）
+	// 只吃字符串，发数组会直接 400。所以按需升级。
+	Content    any              `json:"content"`
+	ToolCallID string           `json:"tool_call_id,omitempty"`
+	ToolCalls  []openAIToolCall `json:"tool_calls,omitempty"`
+}
+
+// openAIContentPart 是多模态 content 数组里的一项。
+type openAIContentPart struct {
+	Type     string          `json:"type"`
+	Text     string          `json:"text,omitempty"`
+	ImageURL *openAIImageURL `json:"image_url,omitempty"`
+}
+
+type openAIImageURL struct {
+	URL string `json:"url"`
+}
+
+type openAIToolCall struct {
+	ID       string             `json:"id"`
+	Type     string             `json:"type"`
+	Function openAIToolCallFunc `json:"function"`
+}
+
+type openAIToolCallFunc struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+// toOpenAIMessages 把内部消息转成线上格式。
+func toOpenAIMessages(in []Message) []openAIMessage {
+	out := make([]openAIMessage, 0, len(in))
+	for _, m := range in {
+		msg := openAIMessage{Role: m.Role, ToolCallID: m.ToolCallID}
+		// 有可用图片时才升级成多模态数组；否则保持字符串。
+		parts := make([]openAIContentPart, 0, len(m.Images)+1)
+		if m.Content != "" {
+			parts = append(parts, openAIContentPart{Type: "text", Text: m.Content})
+		}
+		for _, img := range m.Images {
+			if !img.HasContent() {
+				continue
+			}
+			parts = append(parts, openAIContentPart{
+				Type:     "image_url",
+				ImageURL: &openAIImageURL{URL: img.DataURL()},
+			})
+		}
+		if len(parts) == 0 {
+			// 既没文字也没图片：仍发空字符串，保持消息条数不变
+			// （模型对「缺一条历史」比「空内容」更敏感）。
+			msg.Content = ""
+		} else if len(parts) == 1 && parts[0].Type == "text" {
+			msg.Content = parts[0].Text
+		} else {
+			msg.Content = parts
+		}
+		if len(m.ToolCalls) > 0 {
+			msg.ToolCalls = make([]openAIToolCall, 0, len(m.ToolCalls))
+			for _, call := range m.ToolCalls {
+				msg.ToolCalls = append(msg.ToolCalls, openAIToolCall{
+					ID:   call.ID,
+					Type: "function",
+					Function: openAIToolCallFunc{
+						Name:      call.Name,
+						Arguments: call.Arguments,
+					},
+				})
+			}
+		}
+		out = append(out, msg)
+	}
+	return out
+}
+
+// OpenAI 的工具声明是 {"type":"function","function":{...}} 的嵌套结构。
+type openAITool struct {
+	Type     string           `json:"type"`
+	Function openAIToolDefine `json:"function"`
+}
+
+type openAIToolDefine struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Parameters  json.RawMessage `json:"parameters"`
 }
 
 type openAIStreamOp struct {
@@ -44,6 +141,15 @@ type openAIDelta struct {
 		Delta struct {
 			Content          string `json:"content"`
 			ReasoningContent string `json:"reasoning_content"`
+			ToolCalls        []struct {
+				Index    int    `json:"index"`
+				ID       string `json:"id"`
+				Type     string `json:"type"`
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
@@ -58,13 +164,13 @@ type openAIDelta struct {
 	} `json:"error"`
 }
 
-func buildOpenAIMessages(req *ChatRequest) []Message {
-	out := make([]Message, 0, len(req.Messages)+1)
+func buildOpenAIMessages(req *ChatRequest) []openAIMessage {
+	in := make([]Message, 0, len(req.Messages)+1)
 	if strings.TrimSpace(req.SystemPrompt) != "" {
-		out = append(out, Message{Role: "system", Content: req.SystemPrompt})
+		in = append(in, Message{Role: "system", Content: req.SystemPrompt})
 	}
-	out = append(out, req.Messages...)
-	return out
+	in = append(in, req.Messages...)
+	return toOpenAIMessages(in)
 }
 
 func (p *OpenAIProvider) newRequest(ctx context.Context, cfg ProviderConfig, req *ChatRequest, stream bool) (*http.Request, error) {
@@ -77,6 +183,19 @@ func (p *OpenAIProvider) newRequest(ctx context.Context, cfg ProviderConfig, req
 	}
 	if stream {
 		body.StreamOpts = &openAIStreamOp{IncludeUsage: true}
+	}
+	if len(req.Tools) > 0 {
+		body.Tools = make([]openAITool, 0, len(req.Tools))
+		for _, tool := range req.Tools {
+			body.Tools = append(body.Tools, openAITool{
+				Type: "function",
+				Function: openAIToolDefine{
+					Name:        tool.Name,
+					Description: tool.Description,
+					Parameters:  tool.Parameters,
+				},
+			})
+		}
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -124,6 +243,16 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, cfg ProviderConfig, req
 		defer guard.stop()
 
 		var usage *Usage
+		// 按 index 聚合分片：OpenAI 把同一调用的 name/arguments 拆成多个 chunk，
+		// 只有拼完整才能执行。
+		type pendingCall struct {
+			id        string
+			name      string
+			arguments strings.Builder
+		}
+		partials := map[int]*pendingCall{}
+		order := make([]int, 0, 2)
+
 		scanner := bufio.NewScanner(resp.Body)
 		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		for scanner.Scan() {
@@ -163,6 +292,21 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, cfg ProviderConfig, req
 						return
 					}
 				}
+				for _, tc := range delta.ToolCalls {
+					slot, ok := partials[tc.Index]
+					if !ok {
+						slot = &pendingCall{}
+						partials[tc.Index] = slot
+						order = append(order, tc.Index)
+					}
+					if tc.ID != "" {
+						slot.id = tc.ID
+					}
+					if tc.Function.Name != "" {
+						slot.name = tc.Function.Name
+					}
+					slot.arguments.WriteString(tc.Function.Arguments)
+				}
 				if delta.Content != "" {
 					if !emit(ctx, out, StreamEvent{Type: EventContentDelta, Text: delta.Content}) {
 						return
@@ -179,6 +323,22 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, cfg ProviderConfig, req
 				return
 			}
 			return
+		}
+		// 工具有分片就整体发一次，执行方拿到的一定是完整调用。
+		if len(order) > 0 {
+			calls := make([]ToolCall, 0, len(order))
+			for _, idx := range order {
+				slot := partials[idx]
+				if slot.name == "" {
+					continue
+				}
+				calls = append(calls, ToolCall{ID: slot.id, Name: slot.name, Arguments: slot.arguments.String()})
+			}
+			if len(calls) > 0 {
+				if !emit(ctx, out, StreamEvent{Type: EventToolCalls, ToolCalls: calls}) {
+					return
+				}
+			}
 		}
 		if usage != nil {
 			if !emit(ctx, out, StreamEvent{Type: EventUsage, Usage: usage}) {

@@ -12,6 +12,7 @@ import (
 	botmod "github.com/mailang/mailang-server/internal/modules/bot"
 	convmod "github.com/mailang/mailang-server/internal/modules/conversation"
 	modelmod "github.com/mailang/mailang-server/internal/modules/models"
+	skillmod "github.com/mailang/mailang-server/internal/modules/skill"
 	wsmod "github.com/mailang/mailang-server/internal/modules/workspace"
 	"github.com/mailang/mailang-server/internal/platform/security"
 )
@@ -27,7 +28,8 @@ func openDB(t *testing.T) *gorm.DB {
 	if err := db.AutoMigrate(
 		&wsmod.Workspace{}, &wsmod.Member{},
 		&modelmod.Provider{}, &modelmod.Model{}, &modelmod.ModelConfig{},
-		&botmod.Bot{}, &convmod.Conversation{}, &convmod.Message{}, &convmod.MessagePart{},
+		&botmod.Bot{}, &botmod.Revision{}, &convmod.Conversation{}, &convmod.Message{}, &convmod.MessagePart{},
+		&skillmod.Skill{}, &skillmod.BotSkill{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}

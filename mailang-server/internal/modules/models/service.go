@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/mailang/mailang-server/internal/platform/dbhelper"
 	"github.com/mailang/mailang-server/internal/platform/security"
 	"github.com/mailang/mailang-server/pkg/apperr"
 )
@@ -65,6 +66,8 @@ type ModelDTO struct {
 	ContextWindow int          `json:"context_window"`
 	Category      string       `json:"category"`
 	Capabilities  Capabilities `json:"capabilities"`
+	PriceInput    float64      `json:"price_input"`
+	PriceOutput   float64      `json:"price_output"`
 }
 
 type ConfigDTO struct {
@@ -85,6 +88,8 @@ type ConfigDTO struct {
 	IsDefault    bool         `json:"is_default"`
 	Enabled      bool         `json:"enabled"`
 	Capabilities Capabilities `json:"capabilities"`
+	PriceInput   float64      `json:"price_input"`
+	PriceOutput  float64      `json:"price_output"`
 	CreatedAt    string       `json:"created_at"`
 }
 
@@ -102,7 +107,22 @@ type Resolved struct {
 	Temperature   float64
 	MaxTokens     int
 	ContextWindow int
+	PriceInput    float64
+	PriceOutput   float64
 	Capabilities  Capabilities
+}
+
+// CostMicros 按每百万 token 的人民币价折算成本，单位 1e-6 元。
+// 用整数微元避免浮点累积误差：1 token 的单价（元）恰好等于 price 微元。
+func (r *Resolved) CostMicros(promptTokens, completionTokens int) int64 {
+	if promptTokens <= 0 && completionTokens <= 0 {
+		return 0
+	}
+	value := float64(promptTokens)*r.PriceInput + float64(completionTokens)*r.PriceOutput
+	if value <= 0 {
+		return 0
+	}
+	return int64(value + 0.5)
 }
 
 type Service struct {
@@ -124,6 +144,63 @@ func (s *Service) Providers(ctx context.Context) ([]ProviderDTO, error) {
 		out = append(out, toProviderDTO(p))
 	}
 	return out, nil
+}
+
+// maxUnitPrice 是单价的合理上限（元 / 百万 token）。
+// 超过这个值几乎一定是填错（比如把「分」当成「元」），宁可拒绝也不要写出离谱账单。
+const maxUnitPrice = 10000.0
+
+type PriceInput struct {
+	PriceInput  *float64 `json:"price_input"`
+	PriceOutput *float64 `json:"price_output"`
+}
+
+// UpdateModelPrice 修改模型参考单价。
+//
+// 价格挂在模型上而不是配置上：同一模型被多个配置复用时，改一次对所有配置生效。
+// 这是有意的——单价属于「这个模型多少钱」，不是「这个工作空间的合同价」。
+func (s *Service) UpdateModelPrice(ctx context.Context, modelID string, in PriceInput) (ModelDTO, error) {
+	if in.PriceInput == nil && in.PriceOutput == nil {
+		return ModelDTO{}, apperr.BadRequest("至少提供 price_input 或 price_output")
+	}
+	var model Model
+	if err := s.db.WithContext(ctx).First(&model, "id = ?", modelID).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return ModelDTO{}, apperr.NotFound("model not found")
+		}
+		return ModelDTO{}, apperr.Wrap(err, "load model")
+	}
+
+	updates := map[string]any{}
+	if in.PriceInput != nil {
+		if err := validatePrice(*in.PriceInput); err != nil {
+			return ModelDTO{}, err
+		}
+		updates["price_input"] = *in.PriceInput
+	}
+	if in.PriceOutput != nil {
+		if err := validatePrice(*in.PriceOutput); err != nil {
+			return ModelDTO{}, err
+		}
+		updates["price_output"] = *in.PriceOutput
+	}
+	if err := s.db.WithContext(ctx).Model(&Model{}).Where("id = ?", modelID).Updates(updates).Error; err != nil {
+		return ModelDTO{}, apperr.Wrap(err, "update model price")
+	}
+	if err := s.db.WithContext(ctx).First(&model, "id = ?", modelID).Error; err != nil {
+		return ModelDTO{}, apperr.Wrap(err, "reload model")
+	}
+	return s.toModelDTO(model), nil
+}
+
+func validatePrice(value float64) error {
+	if value < 0 {
+		return apperr.BadRequest("单价不能为负数")
+	}
+	if value > maxUnitPrice {
+		return apperr.BadRequest("单价超出合理范围（每百万 token 最多 10000 元）")
+	}
+	return nil
 }
 
 func (s *Service) providerNameMap(ctx context.Context) (map[string]Provider, error) {
@@ -176,6 +253,8 @@ func (s *Service) toModelDTO(m Model) ModelDTO {
 		ContextWindow: m.ContextWindow,
 		Category:      NormalizeCategory(m.Category),
 		Capabilities:  parseCapabilities(m.Capabilities),
+		PriceInput:    m.PriceInput,
+		PriceOutput:   m.PriceOutput,
 	}
 }
 
@@ -198,7 +277,14 @@ func (s *Service) Configs(ctx context.Context, workspaceID string) ([]ConfigDTO,
 	}
 	out := make([]ConfigDTO, 0, len(items))
 	for _, cfg := range items {
-		out = append(out, toConfigDTO(cfg, providers[cfg.ProviderID], modelsByID[cfg.ModelID]))
+		model := modelsByID[cfg.ModelID]
+		if model.ID == "" {
+			// 与 Resolve 保持一致：缺模型行时用价目表兜底。
+			model.ModelCode = cfg.ModelCode
+			model.PriceInput, model.PriceOutput = PriceFor(cfg.ModelCode)
+			model.Capabilities = "streaming"
+		}
+		out = append(out, toConfigDTO(cfg, providers[cfg.ProviderID], model))
 	}
 	return out, nil
 }
@@ -250,6 +336,8 @@ func toConfigDTO(cfg ModelConfig, p Provider, m Model) ConfigDTO {
 		IsDefault:    cfg.IsDefault,
 		Enabled:      cfg.Enabled,
 		Capabilities: parseCapabilities(m.Capabilities),
+		PriceInput:   m.PriceInput,
+		PriceOutput:  m.PriceOutput,
 		CreatedAt:    cfg.CreatedAt.UTC().Format(time.RFC3339),
 	}
 }
@@ -322,6 +410,26 @@ func (s *Service) Resolve(ctx context.Context, workspaceID, configID string) (*R
 		return nil, err
 	}
 	model := modelsByID[cfg.ModelID]
+	// 兼容历史数据：早期创建的配置可能没有写入 model_id。
+	// 没有 model 就拿不到上下文窗口与单价，成本与裁剪都会失效，所以按 code 回退。
+	if model.ID == "" && cfg.ModelCode != "" {
+		var fallback Model
+		if err := s.db.WithContext(ctx).
+			Where("provider_id = ? AND model_code = ?", cfg.ProviderID, cfg.ModelCode).
+			First(&fallback).Error; err == nil {
+			model = fallback
+		}
+	}
+	// 连模型行都不存在时（旧配置、手工插入的配置），至少用价目表给出单价，
+	// 这样成本能算、界面不会显示「未定价」。读路径不写库。
+	priceIn, priceOut := model.PriceInput, model.PriceOutput
+	contextWindow := model.ContextWindow
+	if model.ID == "" {
+		priceIn, priceOut = PriceFor(cfg.ModelCode)
+		if contextWindow == 0 {
+			contextWindow = 32768
+		}
+	}
 
 	return &Resolved{
 		ConfigID:      cfg.ID,
@@ -335,7 +443,9 @@ func (s *Service) Resolve(ctx context.Context, workspaceID, configID string) (*R
 		Category:      categoryOf(cfg.Category, model.Category),
 		Temperature:   cfg.Temperature,
 		MaxTokens:     cfg.MaxTokens,
-		ContextWindow: model.ContextWindow,
+		ContextWindow: contextWindow,
+		PriceInput:    priceIn,
+		PriceOutput:   priceOut,
 		Capabilities:  parseCapabilities(model.Capabilities),
 	}, nil
 }
@@ -421,6 +531,9 @@ func (s *Service) UpdateConfig(ctx context.Context, workspaceID, id string, in C
 	if cfg.WorkspaceID != workspaceID {
 		return ConfigDTO{}, apperr.Forbidden("model config belongs to another workspace")
 	}
+	// 旧状态快照：算「哪些列真的变了」时要用。
+	// 拷贝一份，不能直接用 cfg 的指针。
+	before := *cfg
 	if in.ProviderID != "" && in.ProviderID != cfg.ProviderID {
 		var provider Provider
 		if err := s.db.WithContext(ctx).First(&provider, "id = ?", in.ProviderID).Error; err != nil {
@@ -485,8 +598,26 @@ func (s *Service) UpdateConfig(ctx context.Context, workspaceID, id string, in C
 		s.clearDefault(ctx, workspaceID, cfg.Category)
 		cfg.IsDefault = true
 	}
-	if err := s.db.WithContext(ctx).Save(cfg).Error; err != nil {
-		return ConfigDTO{}, apperr.Wrap(err, "update model config")
+	// 只写真正要改的列，不用 Save(整行)。
+	//
+	// 两个原因：
+	//  1. clearDefault 把同空间其它配置的 is_default 置成了 false。
+	//     Save 会把本行的**全部**列写回去，其中包括从别处读来的陈旧值——
+	//     并发改两处配置时会把对方的改动盖掉。
+	//  2. Save 会把 updated_at 也按旧值写回，autoUpdateTime 形同失效。
+	changed, err := dbhelper.ChangedColumns(s.db, &ModelConfig{}, before, cfg)
+	if err != nil {
+		return ConfigDTO{}, apperr.Wrap(err, "compute changed columns")
+	}
+	if len(changed) > 0 {
+		if err := s.db.WithContext(ctx).Model(&ModelConfig{}).Where("id = ?", cfg.ID).
+			Updates(changed).Error; err != nil {
+			return ConfigDTO{}, apperr.Wrap(err, "update model config")
+		}
+	}
+	// 重新读一次，让返回的 DTO 带上数据库里的最终值。
+	if err := s.db.WithContext(ctx).First(cfg, "id = ?", cfg.ID).Error; err != nil {
+		return ConfigDTO{}, apperr.Wrap(err, "reload model config")
 	}
 	providers, _ := s.providerNameMap(ctx)
 	modelsByID, _ := s.modelMap(ctx)
@@ -551,7 +682,10 @@ func (s *Service) ensureModel(ctx context.Context, providerID, code, displayName
 	if err == nil {
 		if category != "" && NormalizeCategory(model.Category) != NormalizeCategory(category) && model.Category == "" {
 			model.Category = NormalizeCategory(category)
-			_ = s.db.WithContext(ctx).Save(&model).Error
+			// 只写这一列。模型行还有别的写者（价格更新），
+			// 整行写回会把陈旧的价格盖回去。
+			_ = s.db.WithContext(ctx).Model(&Model{}).Where("id = ?", model.ID).
+				Update("category", model.Category).Error
 		}
 		return &model, nil
 	}
@@ -559,6 +693,7 @@ func (s *Service) ensureModel(ctx context.Context, providerID, code, displayName
 		return nil, apperr.Wrap(err, "load model")
 	}
 
+	priceIn, priceOut := PriceFor(code)
 	model = Model{
 		ID:            uuid.NewString(),
 		ProviderID:    providerID,
@@ -567,6 +702,8 @@ func (s *Service) ensureModel(ctx context.Context, providerID, code, displayName
 		ContextWindow: 32768,
 		Category:      NormalizeCategory(category),
 		Capabilities:  "streaming",
+		PriceInput:    priceIn,
+		PriceOutput:   priceOut,
 	}
 	if err := s.db.WithContext(ctx).Create(&model).Error; err != nil {
 		return nil, apperr.Wrap(err, "register model")
@@ -635,6 +772,8 @@ func (s *Service) UpdateProvider(ctx context.Context, id string, in ProviderInpu
 		}
 		return ProviderDTO{}, apperr.Wrap(err, "load provider")
 	}
+	// 旧状态快照：算「哪些列真的变了」时要用。
+	before := p
 	if strings.TrimSpace(in.Name) != "" {
 		p.Name = strings.TrimSpace(in.Name)
 	}
@@ -653,8 +792,22 @@ func (s *Service) UpdateProvider(ctx context.Context, id string, in ProviderInpu
 	if in.Description != "" || !p.Builtin {
 		p.Description = strings.TrimSpace(in.Description)
 	}
-	if err := s.db.WithContext(ctx).Save(&p).Error; err != nil {
-		return ProviderDTO{}, apperr.Wrap(err, "update provider")
+	// 只写真正要改的列，不用 Save(整行)。
+	//
+	// builtin 与 id 不该被普通更新碰：
+	// builtin 决定「能不能改协议」，整行写回会把陈旧值也写一遍。
+	changed, err := dbhelper.ChangedColumns(s.db, &Provider{}, before, &p)
+	if err != nil {
+		return ProviderDTO{}, apperr.Wrap(err, "compute changed columns")
+	}
+	if len(changed) > 0 {
+		if err := s.db.WithContext(ctx).Model(&Provider{}).Where("id = ?", p.ID).
+			Updates(changed).Error; err != nil {
+			return ProviderDTO{}, apperr.Wrap(err, "update provider")
+		}
+	}
+	if err := s.db.WithContext(ctx).First(&p, "id = ?", p.ID).Error; err != nil {
+		return ProviderDTO{}, apperr.Wrap(err, "reload provider")
 	}
 	return toProviderDTO(p), nil
 }

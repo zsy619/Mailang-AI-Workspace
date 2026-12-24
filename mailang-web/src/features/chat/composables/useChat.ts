@@ -20,6 +20,8 @@ export function useChat() {
   const runId = ref<string | null>(null)
   const error = ref<string | null>(null)
   const hasMore = ref(false)
+  /** 本次 run 的成本快照（1e-6 元），由 usage/message_complete 事件带回来。 */
+  const lastCostMicros = ref(0)
 
   let controller: AbortController | null = null
 
@@ -59,15 +61,21 @@ export function useChat() {
 
   async function stream(
     conversationId: string,
-    body: { content?: string; model_config_id?: string | null; regenerate_message_id?: string | null },
+    body: {
+      content?: string
+      model_config_id?: string | null
+      regenerate_message_id?: string | null
+      attachment_ids?: string[]
+    },
     optimisticContent?: string,
+    optimisticAttachments: string[] = [],
   ) {
     if (streaming.value) return
     streaming.value = true
     error.value = null
     controller = new AbortController()
 
-    if (optimisticContent) {
+    if (optimisticContent || optimisticAttachments.length) {
       messages.value.push({
         id: `local-user-${Date.now()}`,
         conversation_id: conversationId,
@@ -76,8 +84,23 @@ export function useChat() {
         status: 'completed',
         model_name: '',
         token_usage: null,
+        cost_micros: 0,
+        review_status: 'none',
+        reviewed_at: null,
+        review_note: '',
         error: null,
-        parts: [textPart(optimisticContent)],
+        parts: [
+          textPart(optimisticContent ?? ''),
+          // 图片 part 的 content 就是附件 id，与服务端一致。
+          ...optimisticAttachments.map((id, i) => ({
+            id: '',
+            message_id: '',
+            part_type: 'image' as const,
+            content: id,
+            metadata: null,
+            sort_order: i + 1,
+          })),
+        ],
         created_at: new Date().toISOString(),
       })
     }
@@ -148,6 +171,10 @@ export function useChat() {
             total_tokens: data?.total_tokens ?? 0,
           }
           messages.value[assistantIndex].token_usage = usage
+          if (typeof data?.cost_micros === 'number') {
+            messages.value[assistantIndex].cost_micros = data.cost_micros
+            lastCostMicros.value = data.cost_micros
+          }
           break
         }
         case 'message_complete': {
@@ -155,6 +182,10 @@ export function useChat() {
             const msg = messages.value[assistantIndex]
             msg.status = data?.status ?? 'completed'
             if (data?.token_usage) msg.token_usage = data.token_usage
+            if (typeof data?.cost_micros === 'number') {
+              msg.cost_micros = data.cost_micros
+              lastCostMicros.value = data.cost_micros
+            }
           }
           break
         }
@@ -192,10 +223,25 @@ export function useChat() {
     }
   }
 
-  async function send(conversationId: string, content: string, modelConfigId?: string | null) {
+  async function send(
+    conversationId: string,
+    content: string,
+    modelConfigId?: string | null,
+    attachmentIds: string[] = [],
+  ) {
     const text = content.trim()
-    if (!text || streaming.value) return
-    await stream(conversationId, { content: text, model_config_id: modelConfigId ?? null }, text)
+    // 只发图片（没有文字）也是合法的。
+    if ((!text && attachmentIds.length === 0) || streaming.value) return
+    await stream(
+      conversationId,
+      {
+        content: text,
+        model_config_id: modelConfigId ?? null,
+        attachment_ids: attachmentIds.length ? attachmentIds : undefined,
+      },
+      text,
+      attachmentIds,
+    )
   }
 
   async function regenerate(conversationId: string, assistantMessageId: string, modelConfigId?: string | null) {
@@ -236,6 +282,7 @@ export function useChat() {
     runId,
     error,
     hasMore,
+    lastCostMicros,
     lastAssistantId,
     load,
     loadOlder,

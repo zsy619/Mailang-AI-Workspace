@@ -33,7 +33,9 @@ erDiagram
 | `ai_conversation` | `id, workspace_id, bot_id, user_id, title, model_config_id, image_model_config_id, video_model_config_id, pinned, last_message_preview, last_message_at` | 会话可覆盖 Bot 的模型绑定 |
 | `ai_message` | `id, conversation_id, parent_id, role, status, model_name, prompt_tokens, completion_tokens, total_tokens, error` | **无 content 字段** |
 | `ai_message_part` | `id, message_id, part_type, content, metadata, sort_order` | `part_type ∈ {text, thinking, tool_call, tool_result, file, image, code}` |
-| `ai_skill` | `id, name, description, icon, category, enabled` | P1 执行引擎的元数据载体 |
+| `ai_skill` | `id, workspace_id, name, description, icon, category, kind, instruction, tool_name, enabled, builtin` | 可复用能力单元：`kind ∈ {prompt, tool}`；`prompt` 把 `instruction` 注入系统提示词，`tool` 把 `tool_name` 暴露给模型；`builtin` 内置项可改不可删 |
+| `ai_bot_skill` | `id, bot_id, skill_id, enabled` | Bot ↔ Skill 绑定关系，`(bot_id, skill_id)` 唯一 |
+| `ai_bot_revision` | `id, bot_id, workspace_id, version, payload, summary, created_by, created_at` | Bot 配置快照；`payload` 是 JSON（含 Skill 绑定）；`(bot_id, version)` 唯一 |
 | `ai_run` | `id, conversation_id, message_id, status, cancel_requested` | 跨实例取消通道：`status ∈ {running, completed, cancelled, failed}`；任一实例写 `cancel_requested`，持有 run 的实例轮询后取消（见 `chat/runstore.go`） |
 
 ## 3. 为什么消息拆成 Message + Part
@@ -73,4 +75,24 @@ stateDiagram-v2
 
 ## 6. 迁移策略
 
-当前阶段使用 Gorm `AutoMigrate`（源码即 schema，`internal/platform/database/database.go`），以便 P0 快速迭代。进入多人协作阶段后应切换为版本化 SQL 迁移（`migrations/` 目录已在结构规划中预留），并关闭自动迁移以避免线上隐式变更。
+当前阶段使用版本化迁移（`internal/platform/database/migrations.go`，`schema_migrations` 记录已应用版本），生产环境不会因为代码里多了一个字段就惄惄改表——必须新增一个版本号。当前最新版本：**15**（`demo_model_vision`，演示模型标上 vision 能力位）。
+
+各版本：
+
+| 版本 | 名称 | 变更 |
+| --- | --- | --- |
+| 1 | `initial_schema` | 建全部表 |
+| 2 | `indexes_for_hot_paths` | 热点查询索引 |
+| 3 | `run_observability_columns` | `ai_run` 补观测字段 |
+| 4 | `conversation_soft_delete` | 会话软删除 + 回收站 |
+| 5 | `backfill_model_config_model_id` | 回填 `model_id` |
+| 6 | `message_review_and_bot_require_review` | 人工验收维度 |
+| 7 | `bot_hard_delete_cleanup` | 清理历史软删 Bot |
+| 8 | `message_review_note` | 驳回原因 |
+| 9 | `skill_kinds_and_bot_binding` | Skill 分为指令型/工具型 + Bot 绑定表 |
+| 10 | `skill_workspace_isolation` | `ai_skill` 增加 `workspace_id`，历史行回填默认空间 |
+| 11 | `bot_revisions` | 新增 `ai_bot_revision`；给已有 Bot 回填初始版本 |
+| 12 | `skill_soft_delete` | `ai_skill` 增加 `deleted_at` + `idx_skill_deleted` 索引，Skill 支持回收站 |
+| 13 | `attachments` | 新增 `ai_attachment`；附件元数据（文件落磁盘） |
+| 14 | `attachment_resize_columns` | `ai_attachment` 增加 `resized` / `original_width` / `original_height` |
+| 15 | `demo_model_vision` | 演示模型 `capabilities` 加 `vision`（mock provider 确实会回应图片） |

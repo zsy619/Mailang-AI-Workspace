@@ -14,7 +14,9 @@ import PageHeader from '@/components/layout/PageHeader.vue'
 import Avatar from '@/components/ui/Avatar.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ModalDialog from '@/components/ui/ModalDialog.vue'
-import { createConversation, deleteConversation, listConversations, updateConversation } from './api'
+import RecycleBinDialog from './components/RecycleBinDialog.vue'
+import ReviewInboxDialog from './components/ReviewInboxDialog.vue'
+import { createConversation, deleteConversation, listConversations, listPendingReviews, updateConversation } from './api'
 import { listBots } from '@/features/bot/api'
 import type { Bot, Conversation } from '@/lib/types'
 import { useAppStore } from '@/stores/app'
@@ -33,6 +35,17 @@ const newOpen = ref(false)
 const selectedBotId = ref('')
 const creating = ref(false)
 const deleting = ref<Conversation | null>(null)
+const recycleOpen = ref(false)
+const reviewOpen = ref(false)
+const pendingReviewCount = ref(0)
+
+async function loadPendingCount() {
+  try {
+    pendingReviewCount.value = (await listPendingReviews(1)).length
+  } catch {
+    pendingReviewCount.value = 0
+  }
+}
 
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase()
@@ -110,7 +123,21 @@ async function remove() {
   }
 }
 
-onMounted(() => void load())
+function onReviewed() {
+  void loadPendingCount()
+}
+
+function onRestored(conv: Conversation) {
+  recycleOpen.value = false
+  void load()
+  // 恢复后直接进这个会话，符合“我刚恢复了它”的预期
+  router.push(`/chats/${conv.id}`)
+}
+
+onMounted(() => {
+  void load()
+  void loadPendingCount()
+})
 watch(() => app.revision, () => void load())
 </script>
 
@@ -122,6 +149,30 @@ watch(() => app.revision, () => void load())
           <Search :size="14" class="absolute left-2.5 top-1/2 -translate-y-1/2 text-dim2" />
           <input v-model="query" class="ml-input h-9 w-[200px] pl-8" placeholder="搜索会话" type="search" />
         </div>
+        <button
+          type="button"
+          class="ml-btn text-dim"
+          title="待审核：已生成但还没确认的回答"
+          @click="reviewOpen = true"
+        >
+          <CircleCheck :size="14" />
+          <span class="hidden sm:inline">待审核</span>
+          <span
+            v-if="pendingReviewCount > 0"
+            class="ml-0.5 rounded-full bg-accent px-1.5 text-[10px] font-medium leading-4 text-white"
+          >
+            {{ pendingReviewCount }}
+          </span>
+        </button>
+        <button
+          type="button"
+          class="ml-btn text-dim"
+          title="回收站：恢复已删除的会话"
+          @click="recycleOpen = true"
+        >
+          <Trash2 :size="14" />
+          <span class="hidden sm:inline">回收站</span>
+        </button>
         <button type="button" class="ml-btn ml-btn-primary" @click="openNew">
           <MessageSquarePlus :size="14" />
           新建对话
@@ -235,14 +286,17 @@ watch(() => app.revision, () => void load())
         <div class="relative z-10 w-full max-w-[400px] rounded-2xl border border-line bg-surface p-5 shadow-[var(--ml-shadow-lift)]">
           <h3 class="text-[length:calc(15px*var(--ml-font-scale))] font-semibold text-ink">删除这个会话？</h3>
           <p class="mt-1.5 text-[length:calc(12.5px*var(--ml-font-scale))] leading-[var(--ml-lh-relaxed)] text-dim">
-            「{{ deleting.title }}」及其全部消息将被永久删除。
+            「{{ deleting.title }}」将移入回收站，消息与历史都会保留，可随时恢复。
           </p>
           <div class="mt-5 flex justify-end gap-2">
             <button type="button" class="ml-btn" @click="deleting = null">取消</button>
-            <button type="button" class="ml-btn ml-btn-danger" @click="remove">删除</button>
+            <button type="button" class="ml-btn ml-btn-danger" @click="remove">移入回收站</button>
           </div>
         </div>
       </div>
     </Teleport>
   </div>
+
+    <RecycleBinDialog v-model="recycleOpen" @restored="onRestored" />
+    <ReviewInboxDialog v-model="reviewOpen" @reviewed="onReviewed" />
 </template>

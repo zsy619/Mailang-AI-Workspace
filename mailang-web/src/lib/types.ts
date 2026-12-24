@@ -78,6 +78,8 @@ export interface ModelInfo {
   context_window: number
   category: ModelCategory
   capabilities: Capabilities
+  price_input: number
+  price_output: number
 }
 
 export interface ModelConfig {
@@ -98,6 +100,8 @@ export interface ModelConfig {
   is_default: boolean
   enabled: boolean
   capabilities: Capabilities
+  price_input: number
+  price_output: number
   created_at: string
 }
 
@@ -131,6 +135,7 @@ export interface Bot {
   max_tokens: number
   welcome_message: string
   allow_tools: boolean
+  require_review: boolean
   tags: string[]
   conversation_count: number
   created_at: string
@@ -149,6 +154,7 @@ export interface BotInput {
   max_tokens?: number
   welcome_message?: string
   allow_tools?: boolean
+  require_review?: boolean
   tags?: string[]
 }
 
@@ -175,6 +181,9 @@ export interface Conversation {
   video_model_config_id: string
   pinned: boolean
   message_count: number
+  total_cost_micros: number
+  /** 软删除时间；普通列表里为 null，回收站里有值 */
+  deleted_at: string | null
   last_message_preview: string
   last_message_at: string
   created_at: string
@@ -206,6 +215,13 @@ export interface Message {
   status: MessageStatus
   model_name: string
   token_usage: Usage | null
+  /** 本次生成成本快照，单位 1e-6 元 */
+  cost_micros: number
+  /** 审核维度：none / pending / accepted / rejected，与 status 语义分离 */
+  review_status: 'none' | 'pending' | 'accepted' | 'rejected'
+  reviewed_at: string | null
+  /** 驳回原因；采纳时为空 */
+  review_note: string
   error: string | null
   parts: MessagePart[]
   created_at: string
@@ -213,11 +229,64 @@ export interface Message {
 
 export interface Skill {
   id: string
+  workspace_id: string
   name: string
   description: string
   icon: string
   category: string
+  /** prompt = 注入指令；tool = 暴露一个只读工具 */
+  kind: 'prompt' | 'tool'
+  instruction: string
+  tool_name: string
   enabled: boolean
+  /** 内置 Skill 可改不可删 */
+  builtin: boolean
+  /** 只在回收站列表里非空 */
+  deleted_at?: string
+}
+
+export interface SkillInput {
+  name: string
+  description?: string
+  icon?: string
+  category?: string
+  kind?: 'prompt' | 'tool'
+  instruction?: string
+  tool_name?: string
+  enabled?: boolean
+}
+
+export interface BotRevision {
+  id: string
+  bot_id: string
+  version: number
+  summary: string
+  /** 这次变更涉及的字段（中文名） */
+  changed: string[]
+  created_by: string
+  created_at: string
+  skill_count: number
+  /** 是否为当前生效的版本 */
+  current: boolean
+}
+
+export interface BotRevisionDetail extends BotRevision {
+  payload: {
+    name: string
+    avatar: string
+    description: string
+    system_prompt: string
+    model_config_id: string
+    image_model_config_id: string
+    video_model_config_id: string
+    temperature: number
+    max_tokens: number
+    welcome_message: string
+    allow_tools: boolean
+    require_review: boolean
+    tags: string[]
+    skill_ids: string[]
+  }
 }
 
 export interface ListResult<T> {
@@ -237,4 +306,54 @@ export interface TurnItem {
   id: string
   index: number
   label: string
+}
+
+/** GET /bootstrap 的聚合首屏数据：一次拿齐侧栏与会话所需的目录。 */
+export interface BootstrapData {
+  user: User
+  workspace: Workspace
+  bots: Bot[]
+  contacts: Contact[]
+  conversations: Conversation[]
+  model_configs: ModelConfig[]
+  skills: Skill[]
+  stats: {
+    bots: number
+    conversations: number
+    model_configs: number
+    skills: number
+  }
+  version: string
+}
+
+/** GET /runs/:id 与 /conversations/:id/runs 的条目 */
+export interface RunRecord {
+  id: string
+  conversation_id: string
+  message_id: string
+  status: 'running' | 'completed' | 'cancelled' | 'failed'
+  model_name: string
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  cost_micros: number
+  error: string
+  attempt: number
+  started_at: string
+  finished_at: string | null
+  duration_ms: number
+}
+
+/** GET /reviews/pending 的条目：待人工验收的回答 */
+export interface ReviewItem {
+  message_id: string
+  conversation_id: string
+  conversation_title: string
+  bot_id: string
+  bot_name: string
+  bot_avatar: string
+  model_name: string
+  excerpt: string
+  total_tokens: number
+  created_at: string
 }

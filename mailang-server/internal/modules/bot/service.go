@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mailang/mailang-server/internal/modules/models"
+	"github.com/mailang/mailang-server/internal/platform/dbhelper"
 	"github.com/mailang/mailang-server/pkg/apperr"
 )
 
@@ -30,31 +31,60 @@ type DTO struct {
 	MaxTokens             int      `json:"max_tokens"`
 	WelcomeMessage        string   `json:"welcome_message"`
 	AllowTools            bool     `json:"allow_tools"`
+	RequireReview         bool     `json:"require_review"`
 	Tags                  []string `json:"tags"`
 	ConversationCount     int64    `json:"conversation_count"`
 	CreatedAt             string   `json:"created_at"`
 	UpdatedAt             string   `json:"updated_at"`
 }
 
+// Input 是 Bot 的写入载荷。
+//
+// 字段一律用指针：nil = 未传（不改），非 nil = 显式赋值。
+//
+// 为什么不用值类型：值类型分不清「没传这个字段」与「传了空字符串」。
+// 前端表单只提交它填了的字段时，值类型会把未传的字段清空——
+// 这曾经造成过一次真实的数据丢失（提示词被清空，靠版本化回滚救回来的）。
+//
+// 例：
+//
+//	{"name": "新名字"}                    → 只改名字，其余不动
+//	{"system_prompt": ""}                 → 显式清空提示词
+//
+// Name 没有 vd 必填标记：Create 与 Update 共用这个结构体，
+// 而 Update 必须是「部分更新」——只传 description 时不该被要求带 name。
+// Create 的必填校验在 Service.Create 里做。
 type Input struct {
-	Name               string   `json:"name" vd:"len($)>0"`
-	Avatar             string   `json:"avatar"`
-	Description        string   `json:"description"`
-	SystemPrompt       string   `json:"system_prompt"`
-	ModelConfigID      string   `json:"model_config_id"`
+	// Name 为空时 Update 不改；Create 时必填。
+	Name string `json:"name"`
+	// Avatar 为空时 Update 不改；显式传 "" 则清空头像。
+	Avatar *string `json:"avatar"`
+	// Description 为空时 Update 不改；显式传 "" 则清空简介。
+	Description *string `json:"description"`
+	// SystemPrompt 为空时 Update 不改；显式传 "" 则清空提示词。
+	SystemPrompt *string `json:"system_prompt"`
+	// ModelConfigID 显式传空串表示「使用空间默认模型」。
+	ModelConfigID      *string  `json:"model_config_id"`
 	ImageModelConfigID *string  `json:"image_model_config_id"`
 	VideoModelConfigID *string  `json:"video_model_config_id"`
 	Temperature        *float64 `json:"temperature"`
 	MaxTokens          *int     `json:"max_tokens"`
-	WelcomeMessage     string   `json:"welcome_message"`
-	AllowTools         *bool    `json:"allow_tools"`
-	Tags               []string `json:"tags"`
+	// WelcomeMessage 为空时 Update 不改；显式传 "" 则清空欢迎语。
+	WelcomeMessage *string `json:"welcome_message"`
+	AllowTools     *bool   `json:"allow_tools"`
+	RequireReview  *bool   `json:"require_review"`
+	// Tags 为 nil 时 Update 不改；传空数组则清空标签。
+	Tags []string `json:"tags"`
 }
 
 type Service struct {
 	db      *gorm.DB
 	configs *models.Service
 	convs   Counter
+	// skills 用于快照里的 Skill 绑定；可为 nil。
+	skills SkillBinder
+	// actor 记录「谁改的」；可为 nil。
+	actor ActorProvider
 }
 
 // Counter avoids importing the conversation package (which imports bot).
@@ -69,6 +99,14 @@ type CountBatch interface {
 
 func NewService(db *gorm.DB, configs *models.Service, convs Counter) *Service {
 	return &Service{db: db, configs: configs, convs: convs}
+}
+
+// derefString 取指针指向的值；nil 返回空串。
+func derefString(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 func splitTags(csv string) []string {
@@ -124,6 +162,7 @@ func baseDTO(b *Bot) DTO {
 		MaxTokens:          b.MaxTokens,
 		WelcomeMessage:     b.WelcomeMessage,
 		AllowTools:         b.AllowTools,
+		RequireReview:      b.RequireReview,
 		Tags:               splitTags(b.Tags),
 		CreatedAt:          b.CreatedAt.UTC().Format(time.RFC3339),
 		UpdatedAt:          b.UpdatedAt.UTC().Format(time.RFC3339),
@@ -210,6 +249,17 @@ func (s *Service) Get(ctx context.Context, id string) (*Bot, error) {
 	return &b, nil
 }
 
+// WorkspaceIDOf 返回 Bot 所属的工作空间 id。
+//
+// 供 skill 模块校验绑定归属：Skill 与 Bot 必须在同一个空间。
+func (s *Service) WorkspaceIDOf(ctx context.Context, id string) (string, error) {
+	b, err := s.Get(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	return b.WorkspaceID, nil
+}
+
 func (s *Service) GetDTO(ctx context.Context, id string) (DTO, error) {
 	b, err := s.Get(ctx, id)
 	if err != nil {
@@ -226,14 +276,15 @@ func (s *Service) Create(ctx context.Context, workspaceID string, in Input) (DTO
 		ID:             uuid.NewString(),
 		WorkspaceID:    workspaceID,
 		Name:           strings.TrimSpace(in.Name),
-		Avatar:         defaultAvatar(in.Avatar, in.Name),
-		Description:    in.Description,
-		SystemPrompt:   in.SystemPrompt,
-		ModelConfigID:  in.ModelConfigID,
+		Avatar:         defaultAvatar(derefString(in.Avatar), in.Name),
+		Description:    derefString(in.Description),
+		SystemPrompt:   derefString(in.SystemPrompt),
+		ModelConfigID:  derefString(in.ModelConfigID),
 		Temperature:    0.7,
 		MaxTokens:      4096,
-		WelcomeMessage: in.WelcomeMessage,
+		WelcomeMessage: derefString(in.WelcomeMessage),
 		AllowTools:     false,
+		RequireReview:  false,
 		Tags:           strings.Join(in.Tags, ","),
 	}
 	if in.Temperature != nil {
@@ -244,6 +295,9 @@ func (s *Service) Create(ctx context.Context, workspaceID string, in Input) (DTO
 	}
 	if in.AllowTools != nil {
 		b.AllowTools = *in.AllowTools
+	}
+	if in.RequireReview != nil {
+		b.RequireReview = *in.RequireReview
 	}
 	if b.ModelConfigID == "" {
 		if cfg, err := s.configs.DefaultConfig(ctx, workspaceID); err == nil {
@@ -256,6 +310,16 @@ func (s *Service) Create(ctx context.Context, workspaceID string, in Input) (DTO
 	if err := s.db.WithContext(ctx).Create(b).Error; err != nil {
 		return DTO{}, apperr.Wrap(err, "create bot")
 	}
+	// 创建也算一个版本：以后回滚到 v1 能回到刚建好时的样子。
+	snap, err := s.snapshotOf(ctx, b)
+	if err != nil {
+		return DTO{}, err
+	}
+	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return s.writeRevision(ctx, tx, b, snap, "创建 Bot")
+	}); err != nil {
+		return DTO{}, err
+	}
 	return s.toDTO(ctx, b), nil
 }
 
@@ -264,16 +328,33 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (DTO, error) 
 	if err != nil {
 		return DTO{}, err
 	}
+	// 先拍「旧状态」。必须在改字段之前拍，否则拍到的就是新状态了，
+	// 历史版本会全是同一个东西。
+	before, err := s.snapshotOf(ctx, b)
+	if err != nil {
+		return DTO{}, err
+	}
+	// 旧状态快照：算「哪些列真的变了」时要用。
+	beforeBot := *b
 	if strings.TrimSpace(in.Name) != "" {
 		b.Name = strings.TrimSpace(in.Name)
 	}
-	if in.Avatar != "" {
-		b.Avatar = in.Avatar
+	// 字符串字段一律「传了就改，传了空串就清空，没传就不动」。
+	//
+	// 旧实现是直接赋值（in.Description = ...），所以只传 name 的请求
+	// 会把 description / system_prompt / welcome_message 全部清空。
+	// 那个坑已经造成过一次真实数据丢失。
+	if in.Avatar != nil {
+		b.Avatar = strings.TrimSpace(*in.Avatar)
 	}
-	b.Description = in.Description
-	b.SystemPrompt = in.SystemPrompt
-	if in.ModelConfigID != "" {
-		b.ModelConfigID = in.ModelConfigID
+	if in.Description != nil {
+		b.Description = strings.TrimSpace(*in.Description)
+	}
+	if in.SystemPrompt != nil {
+		b.SystemPrompt = *in.SystemPrompt
+	}
+	if in.ModelConfigID != nil {
+		b.ModelConfigID = strings.TrimSpace(*in.ModelConfigID)
 	}
 	if err := s.bindModels(ctx, b.WorkspaceID, b, in); err != nil {
 		return DTO{}, err
@@ -284,13 +365,47 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (DTO, error) 
 	if in.MaxTokens != nil {
 		b.MaxTokens = *in.MaxTokens
 	}
-	b.WelcomeMessage = in.WelcomeMessage
+	if in.WelcomeMessage != nil {
+		b.WelcomeMessage = *in.WelcomeMessage
+	}
 	if in.AllowTools != nil {
 		b.AllowTools = *in.AllowTools
 	}
-	b.Tags = strings.Join(in.Tags, ",")
-	if err := s.db.WithContext(ctx).Save(b).Error; err != nil {
-		return DTO{}, apperr.Wrap(err, "update bot")
+	if in.RequireReview != nil {
+		b.RequireReview = *in.RequireReview
+	}
+	// Tags 为 nil = 没传（不改）；传空数组 = 清空标签。
+	if in.Tags != nil {
+		b.Tags = strings.Join(in.Tags, ",")
+	}
+	// 写新状态，并为新状态拍一份快照。
+	//
+	// 快照记的是「变更后」的状态，所以版本 N = 第 N 次变更后的配置；
+	// 版本 1 由创建时拍的那张提供。回滚也是一次变更，因此也会产生新版本。
+	after := s.snapshotFromBot(ctx, b, before.SkillIDs)
+	// 什么都没改就不生成新版本：否则每次点「保存」都会多一条
+	// 「保存（无变化）」的垃圾记录，版本列表很快就没法看了。
+	if len(changedFields(before, after)) == 0 {
+		return s.toDTO(ctx, b), nil
+	}
+	// 只写真正要改的列，不用 Save(整行)。
+	//
+	// ai_bot 的另一个写者是版本回滚（applySnapshot）。
+	// 整行写回会把从别处读来的陈旧 workspace_id / created_at 也写一遍，
+	// 而 workspace_id 是数据隔离的依据，绝不能被意外覆盖。
+	changed, err := dbhelper.ChangedColumns(s.db, &Bot{}, beforeBot, b)
+	if err != nil {
+		return DTO{}, apperr.Wrap(err, "compute changed columns")
+	}
+	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if len(changed) > 0 {
+			if err := tx.Model(&Bot{}).Where("id = ?", b.ID).Updates(changed).Error; err != nil {
+				return err
+			}
+		}
+		return s.writeRevision(ctx, tx, b, after, describeChange(before, after))
+	}); err != nil {
+		return DTO{}, err
 	}
 	return s.toDTO(ctx, b), nil
 }
@@ -299,8 +414,29 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if _, err := s.Get(ctx, id); err != nil {
 		return err
 	}
-	// 软删除：ai_bot.deleted_at 置位，会话保留且仍能解释自己的归属。
-	if err := s.db.WithContext(ctx).Delete(&Bot{}, "id = ?", id).Error; err != nil {
+	// 硬删除。Bot 是配置而非内容：会话保存了 bot_name / bot_avatar 快照，
+	// 删除后历史仍完整可读；而软删除没有恢复入口，只会留下看不见的死数据。
+	// Unscoped 用于跳过历史遗留的 deleted_at 列（列还在，但不再参与查询）。
+	//
+	// 关联行要一起清：
+	//   - ai_bot_skill   指向已删 Bot 的绑定（悬空引用）
+	//   - ai_bot_revision 指向已删 Bot 的版本历史（孤儿行）
+	// 留着它们不影响功能，但会让「版本历史」统计失真，且数据无限堆积。
+	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// ai_bot_skill 与 ai_bot_revision 是可选表（早期部署没有），
+		// 表不存在时跳过，不要让删除 Bot 整个失败。
+		if tx.Migrator().HasTable("ai_bot_skill") {
+			if err := tx.Table("ai_bot_skill").Where("bot_id = ?", id).Delete(nil).Error; err != nil {
+				return err
+			}
+		}
+		if tx.Migrator().HasTable("ai_bot_revision") {
+			if err := tx.Table("ai_bot_revision").Where("bot_id = ?", id).Delete(nil).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Unscoped().Delete(&Bot{}, "id = ?", id).Error
+	}); err != nil {
 		return apperr.Wrap(err, "delete bot")
 	}
 	return nil
@@ -339,6 +475,18 @@ func (s *Service) CountByWorkspace(ctx context.Context, workspaceID string) (int
 func (s *Service) bindModels(ctx context.Context, workspaceID string, b *Bot, in Input) error {
 	if s.configs == nil {
 		return nil
+	}
+	// 对话模型：显式传空串 = 「使用空间默认模型」（前端下拉里的第一个选项）。
+	// 传具体 id 则校验它属于本空间且是 chat 类。
+	//
+	// 注意：空串不能落到 b.ModelConfigID 上，否则 chat 会拿不到配置
+	// （models.Resolve 遇到空 id 会去找默认配置，但这里应把「显式清空」
+	// 与「沿用旧值」区分开）。
+	if in.ModelConfigID != nil && strings.TrimSpace(*in.ModelConfigID) == "" {
+		b.ModelConfigID = ""
+		if cfg, err := s.configs.DefaultConfig(ctx, workspaceID); err == nil {
+			b.ModelConfigID = cfg.ID
+		}
 	}
 	if b.ModelConfigID != "" {
 		if _, err := s.configs.RequireConfig(ctx, workspaceID, b.ModelConfigID, models.CategoryChat); err != nil {

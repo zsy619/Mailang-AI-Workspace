@@ -45,6 +45,31 @@ make dev-web      # 终端 B → http://localhost:5173
 
 填入 API Key 后点击「测试连接」，再在 Bot 详情页把模型切换过去即可。API Key 使用 **AES-GCM 加密存储**，接口只返回 `sk-a…9f2a` 形式的掩码。
 
+### 备份与恢复
+
+服务内置**定时备份**（SQLite）：默认每 24 小时一次，启动时若最新备份已过期会立刻补一次。
+
+| 环境变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `MAILANG_BACKUP_INTERVAL_HOURS` | `24` | 间隔；`0` 关闭定时备份 |
+| `MAILANG_BACKUP_DIR` | `../backups` | 输出目录 |
+| `MAILANG_BACKUP_KEEP` | `7` | 保留份数 |
+
+也可以手动运行脚本（PostgreSQL 必须用这种方式）：
+
+```bash
+make backup                                   # 备份到 backups/（自动校验完整性 + 写 sha256）
+make backups                                  # 查看已有备份
+make restore FILE=backups/mailang-xxx.db      # 恢复（需先停止服务）
+```
+
+- SQLite 开了 WAL，脚本用 `sqlite3 .backup` 做**在线一致备份**，不是直接 `cp`
+- PostgreSQL 用 `pg_dump --format=custom`
+- 覆盖前会把当前库另存为 `*.pre-restore-<时间>`，恢复错了能退回去
+- 默认只保留最近 7 份（`BACKUP_KEEP` 可调）
+
+> 为什么必须有备份：回收站超过保留期会被**永久清理**（`MAILANG_TRASH_RETENTION_DAYS`，默认 30 天），清理不可逆。
+
 ### Docker 一键部署
 
 ```bash

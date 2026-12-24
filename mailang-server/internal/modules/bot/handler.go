@@ -39,6 +39,10 @@ func (h *Handler) Register(g *route.RouterGroup) {
 	g.GET("/bots/:id", h.get)
 	g.PUT("/bots/:id", h.update)
 	g.DELETE("/bots/:id", h.delete)
+	// 版本历史：静态段 /bots/:id/revisions 与 /bots/:id 不冲突。
+	g.GET("/bots/:id/revisions", h.revisions)
+	g.GET("/bots/:id/revisions/:version", h.revision)
+	g.POST("/bots/:id/revisions/:version/restore", h.restore)
 	g.GET("/contacts", h.contacts)
 }
 
@@ -134,6 +138,61 @@ func (h *Handler) delete(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	response.OK(c, map[string]any{"deleted": true})
+}
+
+// revisions 列出 Bot 的版本历史。
+func (h *Handler) revisions(ctx context.Context, c *app.RequestContext) {
+	wsID, err := h.workspaceID(ctx, c)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	items, err := h.svc.ListRevisions(ctx, wsID, c.Param("id"))
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	response.OK(c, map[string]any{"items": items})
+}
+
+// revision 返回某个版本的完整快照。
+func (h *Handler) revision(ctx context.Context, c *app.RequestContext) {
+	wsID, err := h.workspaceID(ctx, c)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	version, err := strconv.Atoi(c.Param("version"))
+	if err != nil {
+		response.Fail(c, 400, 40001, "invalid version")
+		return
+	}
+	detail, err := h.svc.GetRevision(ctx, wsID, c.Param("id"), version)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	response.OK(c, detail)
+}
+
+// restore 把某个版本的配置写回 Bot。
+func (h *Handler) restore(ctx context.Context, c *app.RequestContext) {
+	wsID, err := h.workspaceID(ctx, c)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	version, err := strconv.Atoi(c.Param("version"))
+	if err != nil {
+		response.Fail(c, 400, 40001, "invalid version")
+		return
+	}
+	dto, err := h.svc.Restore(ctx, wsID, c.Param("id"), version)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	response.OK(c, dto)
 }
 
 // contacts powers the sidebar 「联系人」 group: the workspace owner plus bots.

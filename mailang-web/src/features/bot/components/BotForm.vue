@@ -164,6 +164,15 @@ const maxTokensHint = computed(() => {
             <span class="block text-[length:calc(11.5px*var(--ml-font-scale))] text-dim2">P1 能力预留：开启后 Agent 引擎可调用已启用 Skills。</span>
           </span>
         </label>
+        <label class="flex cursor-pointer items-start gap-2.5 rounded-xl border border-line px-3 py-2.5">
+          <input v-model="form.require_review" type="checkbox" class="mt-1 accent-[var(--ml-accent)]" />
+          <span>
+            <span class="block text-[length:calc(12.5px*var(--ml-font-scale))] font-medium text-ink">生成后需人工确认</span>
+            <span class="block text-[length:calc(11.5px*var(--ml-font-scale))] text-dim2">
+              每条回答标记为「待审核」并进入待审核收件箱；采纳或驳回会记录验收时间与人。
+            </span>
+          </span>
+        </label>
       </div>
     </section>
   </div>

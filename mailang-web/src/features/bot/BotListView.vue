@@ -173,7 +173,8 @@ watch(() => app.revision, () => void load())
         <div class="relative z-10 w-full max-w-[400px] rounded-2xl border border-line bg-surface p-5 shadow-[var(--ml-shadow-lift)]">
           <h3 class="text-[length:calc(15px*var(--ml-font-scale))] font-semibold text-ink">删除 {{ deleting.name }}？</h3>
           <p class="mt-1.5 text-[length:calc(12.5px*var(--ml-font-scale))] leading-[var(--ml-lh-relaxed)] text-dim">
-            Bot 配置将被删除，历史会话会保留但无法再基于该 Bot 对话。
+            Bot 配置将被<span class="font-medium text-ink">永久删除，无法恢复</span>。
+            历史会话会保留（含当时的 Bot 名称与头像），但无法再基于该 Bot 对话。
           </p>
           <div class="mt-5 flex justify-end gap-2">
             <button type="button" class="ml-btn" @click="deleting = null">取消</button>

@@ -102,13 +102,16 @@ func Seed(db *gorm.DB) error {
 		}
 
 		models := []modelmod.Model{
-			{ID: MockModelID, ProviderID: MockProviderID, ModelCode: "mailang-demo", DisplayName: "麦浪演示模型", ContextWindow: 32768, Category: modelmod.CategoryChat, Capabilities: "streaming"},
-			{ID: GPT4oMiniModelID, ProviderID: OpenAIProviderID, ModelCode: "gpt-4o-mini", DisplayName: "GPT-4o mini", ContextWindow: 128000, Category: modelmod.CategoryChat, Capabilities: "streaming,vision,tool_calling"},
-			{ID: GPT4oModelID, ProviderID: OpenAIProviderID, ModelCode: "gpt-4o", DisplayName: "GPT-4o", ContextWindow: 128000, Category: modelmod.CategoryChat, Capabilities: "streaming,vision,tool_calling"},
-			{ID: DeepSeekChatID, ProviderID: DeepSeekProviderID, ModelCode: "deepseek-chat", DisplayName: "DeepSeek V3.2", ContextWindow: 128000, Category: modelmod.CategoryChat, Capabilities: "streaming,tool_calling"},
-			{ID: DeepSeekReasonID, ProviderID: DeepSeekProviderID, ModelCode: "deepseek-reasoner", DisplayName: "DeepSeek R1", ContextWindow: 128000, Category: modelmod.CategoryChat, Capabilities: "streaming,reasoning"},
-			{ID: ClaudeSonnetID, ProviderID: AnthropicProviderID, ModelCode: "claude-sonnet-4-5", DisplayName: "Claude Sonnet 4.5", ContextWindow: 200000, Category: modelmod.CategoryChat, Capabilities: "streaming,vision,tool_calling,reasoning"},
-			{ID: ClaudeHaikuID, ProviderID: AnthropicProviderID, ModelCode: "claude-haiku-4-5", DisplayName: "Claude Haiku 4.5", ContextWindow: 200000, Category: modelmod.CategoryChat, Capabilities: "streaming,vision"},
+			// 演示模型标上 vision：mock provider 确实会「看到」图片并回应
+			// （回复里写「[收到 N 张图片]」）。不标的话，开箱即用的演示
+			// 无法验证图片链路——而验证链路正是演示模型存在的意义。
+			{ID: MockModelID, ProviderID: MockProviderID, ModelCode: "mailang-demo", DisplayName: "麦浪演示模型", ContextWindow: 32768, Category: modelmod.CategoryChat, Capabilities: "streaming,vision", PriceInput: 0, PriceOutput: 0},
+			{ID: GPT4oMiniModelID, ProviderID: OpenAIProviderID, ModelCode: "gpt-4o-mini", DisplayName: "GPT-4o mini", ContextWindow: 128000, Category: modelmod.CategoryChat, Capabilities: "streaming,vision,tool_calling", PriceInput: 1.1, PriceOutput: 4.3},
+			{ID: GPT4oModelID, ProviderID: OpenAIProviderID, ModelCode: "gpt-4o", DisplayName: "GPT-4o", ContextWindow: 128000, Category: modelmod.CategoryChat, Capabilities: "streaming,vision,tool_calling", PriceInput: 18.0, PriceOutput: 72.0},
+			{ID: DeepSeekChatID, ProviderID: DeepSeekProviderID, ModelCode: "deepseek-chat", DisplayName: "DeepSeek V3.2", ContextWindow: 128000, Category: modelmod.CategoryChat, Capabilities: "streaming,tool_calling", PriceInput: 2.0, PriceOutput: 8.0},
+			{ID: DeepSeekReasonID, ProviderID: DeepSeekProviderID, ModelCode: "deepseek-reasoner", DisplayName: "DeepSeek R1", ContextWindow: 128000, Category: modelmod.CategoryChat, Capabilities: "streaming,reasoning", PriceInput: 4.0, PriceOutput: 16.0},
+			{ID: ClaudeSonnetID, ProviderID: AnthropicProviderID, ModelCode: "claude-sonnet-4-5", DisplayName: "Claude Sonnet 4.5", ContextWindow: 200000, Category: modelmod.CategoryChat, Capabilities: "streaming,vision,tool_calling,reasoning", PriceInput: 21.5, PriceOutput: 108.0},
+			{ID: ClaudeHaikuID, ProviderID: AnthropicProviderID, ModelCode: "claude-haiku-4-5", DisplayName: "Claude Haiku 4.5", ContextWindow: 200000, Category: modelmod.CategoryChat, Capabilities: "streaming,vision", PriceInput: 7.2, PriceOutput: 36.0},
 			{ID: MockImageModelID, ProviderID: MockProviderID, ModelCode: "mailang-demo-image", DisplayName: "麦浪演示图像", ContextWindow: 0, Category: modelmod.CategoryImage, Capabilities: ""},
 			{ID: MockVideoModelID, ProviderID: MockProviderID, ModelCode: "mailang-demo-video", DisplayName: "麦浪演示视频", ContextWindow: 0, Category: modelmod.CategoryVideo, Capabilities: ""},
 			{ID: DallE3ModelID, ProviderID: OpenAIProviderID, ModelCode: "dall-e-3", DisplayName: "DALL·E 3", ContextWindow: 0, Category: modelmod.CategoryImage, Capabilities: ""},
@@ -203,6 +206,14 @@ func Seed(db *gorm.DB) error {
 			if err := tx.Create(&bots[i]).Error; err != nil {
 				return err
 			}
+			// 种子 Bot 也要有 v1 快照。
+			//
+			// 迁移 11 的回填跑在 Seed 之前（那时种子 Bot 还不存在），
+			// 所以这里必须自己拍一张。否则全新库的用户看到的是
+			// 「3 个 Bot，但一个版本都没有」。
+			if err := seedBotRevision(tx, &bots[i]); err != nil {
+				return err
+			}
 		}
 
 		skills := []skillmod.Skill{
@@ -216,6 +227,8 @@ func Seed(db *gorm.DB) error {
 		for i := range skills {
 			skills[i].ID = uuid.NewString()
 			skills[i].Enabled = true
+			skills[i].WorkspaceID = DefaultWSID
+			skills[i].Builtin = true
 		}
 		if err := tx.Create(&skills).Error; err != nil {
 			return err

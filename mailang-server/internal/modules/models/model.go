@@ -18,15 +18,19 @@ type Provider struct {
 func (Provider) TableName() string { return "ai_provider" }
 
 type Model struct {
-	ID            string    `gorm:"type:varchar(36);primaryKey"`
-	ProviderID    string    `gorm:"type:varchar(36);index"`
-	ModelCode     string    `gorm:"type:varchar(128);not null"`
-	DisplayName   string    `gorm:"type:varchar(128)"`
-	ContextWindow int       `gorm:"default:32768"`
-	Category      string    `gorm:"type:varchar(16);index;default:chat"` // chat | image | video
-	Capabilities  string    `gorm:"type:varchar(128)"`                   // csv: streaming,vision,tool_calling,reasoning,embedding
-	CreatedAt     time.Time `gorm:"autoCreateTime"`
-	UpdatedAt     time.Time `gorm:"autoUpdateTime"`
+	ID            string `gorm:"type:varchar(36);primaryKey"`
+	ProviderID    string `gorm:"type:varchar(36);index"`
+	ModelCode     string `gorm:"type:varchar(128);not null"`
+	DisplayName   string `gorm:"type:varchar(128)"`
+	ContextWindow int    `gorm:"default:32768"`
+	Category      string `gorm:"type:varchar(16);index;default:chat"` // chat | image | video
+	Capabilities  string `gorm:"type:varchar(128)"`                   // csv: streaming,vision,tool_calling,reasoning,embedding
+	// PriceInput/PriceOutput 为每百万 token 的人民币参考价，可在界面修改。
+	// 只用于成本估算，不参与计费。
+	PriceInput  float64   `gorm:"default:0"`
+	PriceOutput float64   `gorm:"default:0"`
+	CreatedAt   time.Time `gorm:"autoCreateTime"`
+	UpdatedAt   time.Time `gorm:"autoUpdateTime"`
 }
 
 func (Model) TableName() string { return "ai_model" }

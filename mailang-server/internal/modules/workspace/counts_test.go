@@ -29,7 +29,7 @@ func TestToDTOsMatchesPerWorkspaceCounts(t *testing.T) {
 	if err := db.AutoMigrate(
 		&idmod.User{}, &wsmod.Workspace{}, &wsmod.Member{},
 		&modelmod.Provider{}, &modelmod.Model{}, &modelmod.ModelConfig{},
-		&botmod.Bot{}, &convmod.Conversation{}, &convmod.Message{}, &convmod.MessagePart{},
+		&botmod.Bot{}, &botmod.Revision{}, &convmod.Conversation{}, &convmod.Message{}, &convmod.MessagePart{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}

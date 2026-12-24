@@ -8,12 +8,31 @@ func prod() *Config {
 		AuthToken:      "0123456789abcdef0123",
 		SecretKey:      "a-real-random-secret-key",
 		AllowedOrigins: []string{"https://mailang.example.com"},
+		// 备份里是全部对话明文，生产必须加密。
+		BackupPassphrase: "a-real-backup-passphrase",
 	}
 }
 
 func TestValidateAcceptsProperProductionConfig(t *testing.T) {
 	if err := prod().Validate(); err != nil {
 		t.Fatalf("valid prod config rejected: %v", err)
+	}
+}
+
+// 生产环境不允许明文备份：备份文件里是全部对话。
+func TestValidateRejectsEmptyBackupPassphrase(t *testing.T) {
+	cfg := prod()
+	cfg.BackupPassphrase = ""
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("prod without backup passphrase must fail to start (backups contain plaintext conversations)")
+	}
+}
+
+func TestValidateRejectsShortBackupPassphrase(t *testing.T) {
+	cfg := prod()
+	cfg.BackupPassphrase = "short"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("prod with short backup passphrase must fail to start")
 	}
 }
 

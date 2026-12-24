@@ -52,7 +52,17 @@ logs: ## 查看容器日志
 clean: ## 清理构建产物（保留数据库）
 	rm -rf $(SERVER_DIR)/bin $(WEB_DIR)/dist
 
+backup: ## 备份数据库到 backups/（SQLite 用在线备份，PostgreSQL 用 pg_dump）
+	@bash scripts/backup.sh
+
+restore: ## 从备份恢复：make restore FILE=backups/xxx.db（需先停服务）
+	@if [ -z "$(FILE)" ]; then echo "用法：make restore FILE=backups/mailang-xxx.db"; exit 1; fi
+	@bash scripts/restore.sh "$(FILE)"
+
+backups: ## 列出已有备份
+	@ls -lht backups/ 2>/dev/null | head -20 || echo "还没有备份（make backup 生成）"
+
 reset-db: ## 删除本地 SQLite 数据库（会重建演示数据）
 	rm -f $(SERVER_DIR)/data/mailang.db
 
-.PHONY: help install dev-server dev-web dev build build-server build-web test lint up down logs clean reset-db
+.PHONY: help install dev-server dev-web dev build build-server build-web test lint up down logs clean reset-db backup restore backups

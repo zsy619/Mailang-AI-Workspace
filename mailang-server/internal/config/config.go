@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -39,6 +40,21 @@ type Config struct {
 	AllowedOrigins []string
 	// RateLimit 取值 on/off：压测或基准测试可关。
 	RateLimit string
+	// TrashRetentionDays 是回收站保留天数；<=0 表示不自动清理回收站。
+	TrashRetentionDays int
+	// BackupIntervalHours 是进程内定时备份间隔；<=0 表示关闭定时备份。
+	BackupIntervalHours int
+	BackupDir           string
+	BackupKeep          int
+	// BackupPassphrase 是备份文件加密口令。
+	//
+	// 空 = 备份不加密。生产环境会拒绝启动（见 Validate）——
+	// 备份里是全部对话明文，不加密等于把数据摊开。
+	BackupPassphrase string
+	// UploadDir 是附件落盘目录。
+	//
+	// 附件不在数据库里（会撑大消息表），所以**备份要单独带上这个目录**。
+	UploadDir string
 }
 
 // IsProduction 判断是否处于需要强安全约束的环境。
@@ -80,14 +96,20 @@ func Load() *Config {
 	loadDotEnv("../.env")
 
 	cfg := &Config{
-		Env:            env("MAILANG_ENV", "dev"),
-		HTTPAddr:       env("MAILANG_HTTP_ADDR", ":8787"),
-		AuthToken:      env("MAILANG_AUTH_TOKEN", ""),
-		DBDriver:       strings.ToLower(env("MAILANG_DB_DRIVER", "sqlite")),
-		DBDSN:          env("MAILANG_DB_DSN", "./data/mailang.db"),
-		SecretKey:      env("MAILANG_SECRET_KEY", DefaultSecretKey),
-		AllowedOrigins: splitList(env("MAILANG_ALLOWED_ORIGINS", "")),
-		RateLimit:      env("MAILANG_RATE_LIMIT", "on"),
+		Env:                 env("MAILANG_ENV", "dev"),
+		HTTPAddr:            env("MAILANG_HTTP_ADDR", ":8787"),
+		AuthToken:           env("MAILANG_AUTH_TOKEN", ""),
+		DBDriver:            strings.ToLower(env("MAILANG_DB_DRIVER", "sqlite")),
+		DBDSN:               env("MAILANG_DB_DSN", "./data/mailang.db"),
+		SecretKey:           env("MAILANG_SECRET_KEY", DefaultSecretKey),
+		TrashRetentionDays:  envInt("MAILANG_TRASH_RETENTION_DAYS", 30),
+		BackupIntervalHours: envInt("MAILANG_BACKUP_INTERVAL_HOURS", 24),
+		BackupDir:           env("MAILANG_BACKUP_DIR", "../backups"),
+		BackupKeep:          envInt("MAILANG_BACKUP_KEEP", 7),
+		BackupPassphrase:    env("MAILANG_BACKUP_PASSPHRASE", ""),
+		UploadDir:           env("MAILANG_UPLOAD_DIR", "./data/uploads"),
+		AllowedOrigins:      splitList(env("MAILANG_ALLOWED_ORIGINS", "")),
+		RateLimit:           env("MAILANG_RATE_LIMIT", "on"),
 	}
 	if cfg.DBDriver == "postgres" || cfg.DBDriver == "postgresql" {
 		cfg.DBDriver = "postgres"
@@ -120,6 +142,15 @@ func (c *Config) Validate() error {
 		return errors.New("MAILANG_SECRET_KEY 至少需要 16 个字符")
 	}
 
+	// 备份加密：备份文件里是全部对话明文。
+	// 生产环境不允许明文备份——这跟 API Key 明文存储是同一类问题。
+	if strings.TrimSpace(c.BackupPassphrase) == "" {
+		return errors.New("生产环境必须设置 MAILANG_BACKUP_PASSPHRASE（备份文件里是全部对话明文）")
+	}
+	if len(strings.TrimSpace(c.BackupPassphrase)) < 16 {
+		return errors.New("MAILANG_BACKUP_PASSPHRASE 至少需要 16 个字符")
+	}
+
 	// Bearer 鉴权一旦开启，cookie 凭据就不再必要；此时允许任意 Origin 反射是
 	// 一个没有收益的 CSRF 面。生产要求显式白名单。
 	for _, origin := range c.AllowedOrigins {
@@ -142,6 +173,19 @@ func (c *Config) OriginAllowed(origin string) bool {
 		}
 	}
 	return false
+}
+
+// envInt 解析整数环境变量；非法值回落到默认值而不是崩掉。
+func envInt(key string, fallback int) int {
+	raw, ok := os.LookupEnv(key)
+	if !ok {
+		return fallback
+	}
+	value, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil {
+		return fallback
+	}
+	return value
 }
 
 func env(key, fallback string) string {

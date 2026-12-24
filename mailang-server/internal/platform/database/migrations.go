@@ -1,11 +1,15 @@
 package database
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	attachmentmod "github.com/mailang/mailang-server/internal/modules/attachment"
 	botmod "github.com/mailang/mailang-server/internal/modules/bot"
 	chatmod "github.com/mailang/mailang-server/internal/modules/chat"
 	convmod "github.com/mailang/mailang-server/internal/modules/conversation"
@@ -79,10 +83,336 @@ func migrations() []migration {
 				return nil
 			},
 		},
+		{
+			Version: 3,
+			Name:    "run_observability_columns",
+			Up: func(tx *gorm.DB) error {
+				// 让 ai_run 记录「模型、用量、成本、错误、起止时间」，
+				// 而不只是跨实例取消信号。AutoMigrate 会逐列补齐，幂等。
+				if err := tx.AutoMigrate(&chatmod.Run{}); err != nil {
+					return err
+				}
+				stmts := []string{
+					`CREATE INDEX IF NOT EXISTS idx_run_conv_created ON ai_run (conversation_id, created_at)`,
+					`CREATE INDEX IF NOT EXISTS idx_run_message ON ai_run (message_id)`,
+				}
+				for _, stmt := range stmts {
+					if err := tx.Exec(stmt).Error; err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+		},
+		{
+			Version: 4,
+			Name:    "conversation_soft_delete",
+			Up: func(tx *gorm.DB) error {
+				// 删除会话改为软删除，避免误删不可恢复。AutoMigrate 只会加列。
+				if err := tx.AutoMigrate(&convmod.Conversation{}); err != nil {
+					return err
+				}
+				return tx.Exec(
+					`CREATE INDEX IF NOT EXISTS idx_conv_deleted ON ai_conversation (workspace_id, deleted_at)`,
+				).Error
+			},
+		},
+		{
+			Version: 5,
+			Name:    "backfill_model_config_model_id",
+			Up: func(tx *gorm.DB) error {
+				// 早期创建的配置可能没写 model_id：那样它拿不到上下文窗口与单价，
+				// 改价也对这个配置无效（只能走价目表兜底）。按 provider + code 补上。
+				return tx.Exec(`
+					UPDATE ai_model_config
+					SET model_id = (
+						SELECT m.id FROM ai_model m
+						WHERE m.provider_id = ai_model_config.provider_id
+						  AND m.model_code = ai_model_config.model_code
+						LIMIT 1
+					)
+					WHERE (model_id IS NULL OR model_id = '')
+					  AND EXISTS (
+						SELECT 1 FROM ai_model m
+						WHERE m.provider_id = ai_model_config.provider_id
+						  AND m.model_code = ai_model_config.model_code
+					  )
+				`).Error
+			},
+		},
+		{
+			Version: 6,
+			Name:    "message_review_and_bot_require_review",
+			Up: func(tx *gorm.DB) error {
+				// 审核维度与生成状态分开：执行完成不等于内容被采纳。
+				if err := tx.AutoMigrate(&convmod.Message{}, &botmod.Bot{}); err != nil {
+					return err
+				}
+				stmts := []string{
+					`CREATE INDEX IF NOT EXISTS idx_msg_review ON ai_message (review_status, role)`,
+				}
+				for _, stmt := range stmts {
+					if err := tx.Exec(stmt).Error; err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+		},
+		{
+			Version: 7,
+			Name:    "bot_hard_delete_cleanup",
+			Up: func(tx *gorm.DB) error {
+				// Bot 改为硬删除后，模型上不再有 DeletedAt 字段，
+				// 历史遗留的「已软删」行会重新出现在查询里。
+				// 这些行本来就已经看不见、也恢复不了，直接清掉更诚实。
+				//
+				// 但新建的库根本没有这一列（AutoMigrate 不再创建它），
+				// 所以必须先判断列是否存在，否则迁移会在全新库上失败。
+				if !tx.Migrator().HasColumn("ai_bot", "deleted_at") {
+					return nil
+				}
+				return tx.Exec("DELETE FROM ai_bot WHERE deleted_at IS NOT NULL").Error
+			},
+		},
+		{
+			Version: 8,
+			Name:    "message_review_note",
+			Up: func(tx *gorm.DB) error {
+				// 驳回原因：只加列，幂等。
+				return tx.AutoMigrate(&convmod.Message{})
+			},
+		},
+		{
+			Version: 9,
+			Name:    "skill_kinds_and_bot_binding",
+			Up: func(tx *gorm.DB) error {
+				// Skill 从「目录」变成「可注入指令 / 可暴露工具」的单元，
+				// 并允许绑定到具体 Bot。
+				if err := tx.AutoMigrate(&skillmod.Skill{}, &skillmod.BotSkill{}); err != nil {
+					return err
+				}
+				return tx.Exec(
+					`CREATE INDEX IF NOT EXISTS idx_bot_skill_bot ON ai_bot_skill (bot_id)`,
+				).Error
+			},
+		},
+		{
+			Version: 10,
+			Name:    "skill_workspace_isolation",
+			Up: func(tx *gorm.DB) error {
+				// Skill 从「全局目录」变成「用户自己写的能力单元」，必须按工作空间隔离。
+				// 历史库里的 Skill 没有 workspace_id：先补列，再回填到默认空间。
+				//
+				// 注意：ai_bot_skill 也要一起 AutoMigrate。
+				// 它的 schema 在版本 9 时就被冻结了，只迁 ai_skill 会让绑定写入
+				// 直接 500（table ai_bot_skill has no column named ...）。
+				if err := tx.AutoMigrate(&skillmod.Skill{}, &skillmod.BotSkill{}); err != nil {
+					return err
+				}
+				// 内置 Skill 标记：可改不可删。
+				names := make([]string, 0, len(skillmod.Builtins()))
+				for _, tpl := range skillmod.Builtins() {
+					names = append(names, tpl.Name)
+				}
+				if err := tx.Model(&skillmod.Skill{}).
+					Where("name IN ?", names).
+					Update("builtin", true).Error; err != nil {
+					return err
+				}
+				if err := tx.Exec(
+					`UPDATE ai_skill SET workspace_id = ? WHERE workspace_id IS NULL OR workspace_id = ''`,
+					DefaultWSID,
+				).Error; err != nil {
+					return err
+				}
+				return tx.Exec(
+					`CREATE INDEX IF NOT EXISTS idx_skill_ws ON ai_skill (workspace_id)`,
+				).Error
+			},
+		},
+		{
+			Version: 11,
+			Name:    "bot_revisions",
+			Up: func(tx *gorm.DB) error {
+				// Bot 版本历史：改坏了要能退回去。
+				//
+				// 注意：必须同时 AutoMigrate ai_bot_revision 与 ai_bot。
+				// 只建新表而不管 ai_bot 的话，将来给 ai_bot 加字段时
+				// 线上表会缺列——与上一轮 ai_bot_skill 缺列是同一类问题。
+				if err := tx.AutoMigrate(&botmod.Bot{}, &botmod.Revision{}); err != nil {
+					return err
+				}
+				stmts := []string{
+					`CREATE INDEX IF NOT EXISTS idx_bot_revision_bot ON ai_bot_revision (bot_id, version DESC)`,
+					`CREATE INDEX IF NOT EXISTS idx_bot_revision_ws ON ai_bot_revision (workspace_id)`,
+				}
+				for _, stmt := range stmts {
+					if err := tx.Exec(stmt).Error; err != nil {
+						return err
+					}
+				}
+				// 回填：给每个已有 Bot 拍一张「当前状态」的版本。
+				//
+				// 不拍的话，旧 Bot 的版本历史是空的，
+				// 用户第一次点「回滚」会发现「没有可回滚的版本」。
+				var bots []botmod.Bot
+				if err := tx.Find(&bots).Error; err != nil {
+					return err
+				}
+				for i := range bots {
+					if err := seedRevision(tx, &bots[i]); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+		},
+		{
+			Version: 12,
+			Name:    "skill_soft_delete",
+			Up: func(tx *gorm.DB) error {
+				// Skill 回收站：删错了能找回。
+				//
+				// 与会话的软删除同一套路：Gorm 自动把带 deleted_at 的行
+				// 从普通查询里过滤掉，所以加列即可，不需要改查询代码。
+				//
+				// 注意：必须同时 AutoMigrate ai_skill。
+				// 只建索引而不管 ai_skill 的话，将来给 ai_skill 加字段时
+				// 线上表会缺列——与上一轮 ai_bot_skill 缺列是同一类问题。
+				if err := tx.AutoMigrate(&skillmod.Skill{}); err != nil {
+					return err
+				}
+				return tx.Exec(
+					`CREATE INDEX IF NOT EXISTS idx_skill_deleted ON ai_skill (workspace_id, deleted_at)`,
+				).Error
+			},
+		},
+		{
+			Version: 13,
+			Name:    "attachments",
+			Up: func(tx *gorm.DB) error {
+				// 附件元数据。文件本体在磁盘上，这里只存索引信息。
+				//
+				// 为什么不把图片塞进 ai_message_part.content：
+				// 消息表是列表查询的热路径，几百 KB 的二进制会让它明显变慢。
+				//
+				// 同时 AutoMigrate ai_message_part：附件要通过
+				// part_type=image + metadata 关联到消息上。
+				if err := tx.AutoMigrate(&attachmentmod.Attachment{}, &convmod.MessagePart{}); err != nil {
+					return err
+				}
+				stmts := []string{
+					`CREATE INDEX IF NOT EXISTS idx_attachment_ws ON ai_attachment (workspace_id, created_at)`,
+					// 按 sha256 查：将来做「同一张图只存一份」时用得上。
+					`CREATE INDEX IF NOT EXISTS idx_attachment_sha ON ai_attachment (sha256)`,
+				}
+				for _, stmt := range stmts {
+					if err := tx.Exec(stmt).Error; err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+		},
+		{
+			Version: 14,
+			Name:    "attachment_resize_columns",
+			Up: func(tx *gorm.DB) error {
+				// 服务端缩放需要记录「有没有缩过」与「原始尺寸」。
+				//
+				// AutoMigrate 只加列，幂等；老数据的 resized 默认 false、
+				// 原始尺寸默认 0（前端在 0 时退回显示 width/height）。
+				return tx.AutoMigrate(&attachmentmod.Attachment{})
+			},
+		},
+		{
+			Version: 15,
+			Name:    "demo_model_vision",
+			Up: func(tx *gorm.DB) error {
+				// 演示模型要标上 vision。
+				//
+				// 原因：上一轮加了「带图消息必须用支持视觉的模型」的校验。
+				// 演示模型的 capabilities 只有 "streaming" → 开箱即用的演示
+				// 一旦发图就会被拦下，等于把唯一的图片验证路径堵死了。
+				// 而 mock provider 确实会回应「[收到 N 张图片]」，标 vision 是诚实的。
+				//
+				// 只改那一行，不碰用户自己配的模型。
+				return tx.Exec(
+					`UPDATE ai_model SET capabilities = 'streaming,vision'
+					  WHERE model_code = 'mailang-demo' AND capabilities = 'streaming'`,
+				).Error
+			},
+		},
 	}
 }
 
-// LatestVersion 返回代码里最新的版本号，供启动日志与测试使用。
+// seedRevision 给一个 Bot 补一张初始版本快照（版本 1）。
+func seedRevision(tx *gorm.DB, b *botmod.Bot) error {
+	var n int64
+	if err := tx.Model(&botmod.Revision{}).Where("bot_id = ?", b.ID).Count(&n).Error; err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	// 绑定也要进快照，否则回滚后提示词退回去了、技能却留着。
+	var skillIDs []string
+	if err := tx.Model(&skillmod.BotSkill{}).
+		Where("bot_id = ? AND enabled = ?", b.ID, true).
+		Pluck("skill_id", &skillIDs).Error; err != nil {
+		return err
+	}
+	snap := botmod.Snapshot{
+		Name:               b.Name,
+		Avatar:             b.Avatar,
+		Description:        b.Description,
+		SystemPrompt:       b.SystemPrompt,
+		ModelConfigID:      b.ModelConfigID,
+		ImageModelConfigID: b.ImageModelConfigID,
+		VideoModelConfigID: b.VideoModelConfigID,
+		Temperature:        b.Temperature,
+		MaxTokens:          b.MaxTokens,
+		WelcomeMessage:     b.WelcomeMessage,
+		AllowTools:         b.AllowTools,
+		RequireReview:      b.RequireReview,
+		Tags:               splitTags(b.Tags),
+		SkillIDs:           skillIDs,
+	}
+	if snap.SkillIDs == nil {
+		snap.SkillIDs = []string{}
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return err
+	}
+	row := &botmod.Revision{
+		ID:          uuid.NewString(),
+		BotID:       b.ID,
+		WorkspaceID: b.WorkspaceID,
+		Version:     1,
+		Payload:     string(raw),
+		Summary:     "历史版本（升级前）",
+		CreatedAt:   time.Now().UTC(),
+	}
+	return tx.Create(row).Error
+}
+
+// splitTags 把 CSV 标签拆成切片（供回填快照用）。
+func splitTags(csv string) []string {
+	if strings.TrimSpace(csv) == "" {
+		return []string{}
+	}
+	parts := strings.Split(csv, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if v := strings.TrimSpace(p); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 func LatestVersion() int {
 	items := migrations()
 	if len(items) == 0 {

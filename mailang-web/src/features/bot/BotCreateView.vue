@@ -29,6 +29,7 @@ const form = ref<BotInput>({
   max_tokens: 4096,
   welcome_message: '',
   allow_tools: false,
+  require_review: false,
   tags: [],
 })
 

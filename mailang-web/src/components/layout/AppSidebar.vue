@@ -19,9 +19,7 @@ import {
 import Avatar from '@/components/ui/Avatar.vue'
 import { useAppStore } from '@/stores/app'
 import { useSessionStore } from '@/stores/session'
-import type { Bot, Contact, Conversation, Workspace } from '@/lib/types'
-import { listBots, listContacts } from '@/features/bot/api'
-import { listConversations } from '@/features/chat/api'
+import type { Conversation, Workspace } from '@/lib/types'
 import { listWorkspaces } from '@/features/space/api'
 import { groupByDay, relativeTime } from '@/lib/utils'
 
@@ -30,9 +28,10 @@ const session = useSessionStore()
 const route = useRoute()
 const router = useRouter()
 
-const bots = ref<Bot[]>([])
-const contacts = ref<Contact[]>([])
-const conversations = ref<Conversation[]>([])
+// 目录数据由 session store 从 /bootstrap 一次填充；这里只做展示，不再各自发请求。
+const bots = computed(() => session.bots)
+const contacts = computed(() => session.contacts)
+const conversations = computed(() => session.conversations)
 const recentQuery = ref('')
 const menuOpen = ref(false)
 const workspaceOpen = ref(false)
@@ -75,16 +74,11 @@ function isActive(path: string): boolean {
 async function loadSidebar() {
   loadingRecent.value = true
   try {
-    const [botRes, contactRes, convRes, wsRes] = await Promise.all([
-      listBots(),
-      listContacts(),
-      listConversations({ limit: 30 }),
-      listWorkspaces(),
-    ])
-    bots.value = botRes
-    contacts.value = contactRes
-    conversations.value = convRes
-    workspaces.value = wsRes
+    // 目录来自 store（首屏已由 /bootstrap 填充）；这里只补工作空间切换器的数据。
+    if (!session.dirsLoaded) await session.refreshDirs()
+    // 空间列表必须每次重新拉：新建 / 删除空间后列表会变，
+    // 缓存住旧列表会让切换器里看不到刚建的空间（要刷新页面才出现）。
+    workspaces.value = await listWorkspaces()
   } catch {
     /* sidebar stays usable even if one call fails */
   } finally {
@@ -120,8 +114,11 @@ onMounted(() => {
 
 onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
 
-watch(() => app.revision, () => void loadSidebar())
-watch(() => route.fullPath, () => void loadSidebar())
+// 数据变化才刷新；路由切换只影响高亮，那是 computed 天然响应的，不该再发请求。
+watch(() => app.revision, () => {
+  void session.refreshDirs()
+  void loadSidebar()
+})
 </script>
 
 <template>

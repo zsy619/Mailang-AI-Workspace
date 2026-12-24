@@ -19,11 +19,14 @@ export class ApiError extends Error {
 /** 普通 REST 请求的硬超时：没有它，后端卡住时按钮会永远转圈。 */
 const REQUEST_TIMEOUT_MS = 20_000
 
-function withTimeout(external?: AbortSignal | null): AbortSignal | undefined {
+function withTimeout(
+  external?: AbortSignal | null,
+  timeoutMs: number = REQUEST_TIMEOUT_MS,
+): AbortSignal | undefined {
   if (typeof AbortSignal === 'undefined' || typeof AbortSignal.timeout !== 'function') {
     return external ?? undefined
   }
-  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+  const timeout = AbortSignal.timeout(timeoutMs)
   if (!external) return timeout
   if (typeof AbortSignal.any === 'function') return AbortSignal.any([external, timeout])
   return timeout
@@ -85,16 +88,54 @@ export function authHeaders(): Record<string, string> {
   return headers
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+/**
+ * 该不该自动加 `Content-Type: application/json`。
+ *
+ * 两个条件任一成立就不加：
+ *
+ *  1. **body 是 FormData**。这是最主要的判断——multipart 必须让浏览器
+ *     自己写 Content-Type（要带 boundary），手写 `application/json`
+ *     会让请求体被当 JSON 解析，后端直接 400。
+ *     只靠「调用方有没有自己设头」是不够的：postForm 本来就不设头。
+ *
+ *  2. 调用方已经显式设了 Content-Type。这时不该覆盖别人的选择。
+ */
+function shouldSetJsonContentType(init: RequestInit): boolean {
+  // 条件 1：FormData 体。
+  if (typeof FormData !== 'undefined' && init.body instanceof FormData) {
+    return false
+  }
+  // 条件 2：调用方自己设了。
+  const h = init.headers
+  if (!h) return true
+  if (h instanceof Headers) return !h.has('Content-Type')
+  if (Array.isArray(h)) return !h.some(([k]) => k.toLowerCase() === 'content-type')
+  return !Object.keys(h as Record<string, string>).some((k) => k.toLowerCase() === 'content-type')
+}
+
+/**
+ * 上传类请求的超时。
+ *
+ * 普通请求 20 秒够用；图片上传（5MB）在慢网下可能更久，
+ * 用同一个超时会误伤——用户看到「请求超时」但其实传到一半就断了。
+ */
+const UPLOAD_TIMEOUT_MS = 120_000
+
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  // timeoutMs 为 0 表示不加超时（沿用调用方自己的 signal）。
+  timeoutMs: number = REQUEST_TIMEOUT_MS,
+): Promise<T> {
   let res: Response
   try {
     res = await fetch(`${API_BASE}${path}`, {
       ...init,
-      signal: withTimeout(init.signal),
+      signal: withTimeout(init.signal, timeoutMs),
       headers: {
-        'Content-Type': 'application/json',
+        ...(shouldSetJsonContentType(init) ? { 'Content-Type': 'application/json' } : {}),
         ...authHeaders(),
-        ...(init.headers ?? {}),
+        ...(init.headers as Record<string, string> | undefined),
       },
     })
   } catch (err) {
@@ -124,6 +165,30 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return payload.data
 }
 
+/**
+ * 取回二进制（图片等），返回 Blob。
+ *
+ * 为什么需要它：`<img src="...">` **发不出 Authorization 头**，
+ * 而本平台的附件接口是要鉴权的，直接用 src 会 401。
+ * 所以前端先用带 token 的 fetch 取回 Blob，再 createObjectURL。
+ */
+export async function requestBlob(path: string): Promise<Blob> {
+  let res: Response
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      signal: withTimeout(undefined, UPLOAD_TIMEOUT_MS),
+      headers: authHeaders(),
+    })
+  } catch (err) {
+    if (isAbortError(err)) throw new ApiError('图片加载超时', -2, 0)
+    throw new ApiError('无法连接后端服务', -1, 0)
+  }
+  if (!res.ok) {
+    throw new ApiError(`图片加载失败（HTTP ${res.status}）`, -1, res.status)
+  }
+  return res.blob()
+}
+
 export const http = {
   get: <T>(path: string) => request<T>(path),
   post: <T>(path: string, body?: unknown) =>
@@ -133,6 +198,14 @@ export const http = {
   patch: <T>(path: string, body?: unknown) =>
     request<T>(path, { method: 'PATCH', body: body === undefined ? undefined : JSON.stringify(body) }),
   del: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
+  /**
+   * multipart 上传。
+   *
+   * 不设 Content-Type —— 让浏览器自动带 boundary。
+   * 超时放宽到 2 分钟：图片上传比普通请求慢得多。
+   */
+  postForm: <T>(path: string, form: FormData) =>
+    request<T>(path, { method: 'POST', body: form }, UPLOAD_TIMEOUT_MS),
 }
 
 export function qs(params: Record<string, string | number | undefined | null>): string {

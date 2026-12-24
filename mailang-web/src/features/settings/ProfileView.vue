@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Check, Layers, Loader2, Monitor, Moon, Save, Sun } from 'lucide-vue-next'
+import { Check, Cpu, Layers, Loader2, Monitor, Moon, Puzzle, Save, ShieldCheck, Sun } from 'lucide-vue-next'
 
 import PageHeader from '@/components/layout/PageHeader.vue'
 import Avatar from '@/components/ui/Avatar.vue'
@@ -206,6 +206,58 @@ async function save() {
             >
               当前行距预览：选择「宽松」或「很宽」后，这段多行文字的行与行之间会明显拉开，对话正文也会一起变化。
             </p>
+          </div>
+        </section>
+
+        <!-- settings shortcuts -->
+        <section class="ml-card p-5">
+          <h2 class="text-[length:calc(13px*var(--ml-font-scale))] font-semibold text-ink">能力配置</h2>
+          <div class="mt-3 space-y-2">
+            <button
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl border border-line p-3 text-left transition hover:bg-hover"
+              @click="router.push('/settings/models')"
+            >
+              <span class="flex h-9 w-9 items-center justify-center rounded-xl bg-hover text-dim">
+                <Cpu :size="16" />
+              </span>
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-[length:calc(12.5px*var(--ml-font-scale))] font-medium text-ink">模型设置</span>
+                <span class="block truncate text-[length:calc(11px*var(--ml-font-scale))] text-dim2">
+                  供应商、API Key、模型与单价
+                </span>
+              </span>
+            </button>
+            <button
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl border border-line p-3 text-left transition hover:bg-hover"
+              @click="router.push('/settings/skills')"
+            >
+              <span class="flex h-9 w-9 items-center justify-center rounded-xl bg-hover text-dim">
+                <Puzzle :size="16" />
+              </span>
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-[length:calc(12.5px*var(--ml-font-scale))] font-medium text-ink">Skill</span>
+                <span class="block truncate text-[length:calc(11px*var(--ml-font-scale))] text-dim2">
+                  指令与只读工具，绑定到具体 Bot
+                </span>
+              </span>
+            </button>
+            <button
+              type="button"
+              class="flex w-full items-center gap-3 rounded-xl border border-line p-3 text-left transition hover:bg-hover"
+              @click="router.push('/settings/maintenance')"
+            >
+              <span class="flex h-9 w-9 items-center justify-center rounded-xl bg-hover text-dim">
+                <ShieldCheck :size="16" />
+              </span>
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-[length:calc(12.5px*var(--ml-font-scale))] font-medium text-ink">数据维护</span>
+                <span class="block truncate text-[length:calc(11px*var(--ml-font-scale))] text-dim2">
+                  巡检孤儿数据、清理回收站、手动备份
+                </span>
+              </span>
+            </button>
           </div>
         </section>
 

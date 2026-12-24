@@ -27,6 +27,7 @@ func (h *Handler) Register(g *route.RouterGroup) {
 	g.PUT("/providers/:id", h.updateProvider)
 	g.DELETE("/providers/:id", h.deleteProvider)
 	g.GET("/models", h.models)
+	g.PATCH("/models/:id", h.updateModelPrice)
 	g.GET("/model-configs", h.listConfigs)
 	g.POST("/model-configs", h.createConfig)
 	g.PUT("/model-configs/:id", h.updateConfig)
@@ -92,6 +93,19 @@ func (h *Handler) models(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	response.OK(c, items)
+}
+
+func (h *Handler) updateModelPrice(ctx context.Context, c *app.RequestContext) {
+	var in PriceInput
+	if !response.Bind(c, &in) {
+		return
+	}
+	dto, err := h.svc.UpdateModelPrice(ctx, c.Param("id"), in)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	response.OK(c, dto)
 }
 
 func (h *Handler) listConfigs(ctx context.Context, c *app.RequestContext) {

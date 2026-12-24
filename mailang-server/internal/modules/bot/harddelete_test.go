@@ -15,10 +15,9 @@ import (
 	"github.com/mailang/mailang-server/internal/platform/security"
 )
 
-// 契约要求「删除 Bot 后会话保留」。以前是硬删除，会话会失去 Bot 归属；
-// 现在是软删除，且列表要给出明确占位而不是空白。
-func TestSoftDeleteKeepsConversationReadable(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/t.db"), &gorm.Config{
+func newBotTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/b.db"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
@@ -26,10 +25,23 @@ func TestSoftDeleteKeepsConversationReadable(t *testing.T) {
 	}
 	if err := db.AutoMigrate(
 		&modelmod.Provider{}, &modelmod.Model{}, &modelmod.ModelConfig{},
-		&botmod.Bot{}, &convmod.Conversation{}, &convmod.Message{}, &convmod.MessagePart{},
+		&botmod.Bot{}, &botmod.Revision{}, &convmod.Conversation{}, &convmod.Message{}, &convmod.MessagePart{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	return db
+}
+
+// 契约：删除 Bot 后会话必须仍可读。
+//
+// 实现方式换过一次：
+//   - 最初硬删除且没有快照 → 会话失去 Bot 归属，展示空白
+//   - 后来改软删除 → 会话可读，但没有恢复入口，Bot 变成看不见的死数据
+//   - 现在：硬删除 + 会话快照 → 历史可读，且不留死数据
+//
+// 这个测试同时锁住「硬删除」与「快照可读」两件事。
+func TestDeleteBotKeepsConversationReadable(t *testing.T) {
+	db := newBotTestDB(t)
 
 	cipher, _ := security.NewCipher("test-secret")
 	configs := modelmod.NewService(db, cipher)
@@ -53,7 +65,7 @@ func TestSoftDeleteKeepsConversationReadable(t *testing.T) {
 		}
 	}
 
-	created, err := bots.Create(context.Background(), wsID, botmod.Input{Name: "临时 Bot"})
+	created, err := bots.Create(context.Background(), wsID, botmod.Input{Name: "临时 Bot", Avatar: strPtr("🧪")})
 	if err != nil {
 		t.Fatalf("create bot: %v", err)
 	}
@@ -67,19 +79,16 @@ func TestSoftDeleteKeepsConversationReadable(t *testing.T) {
 		t.Fatalf("delete bot: %v", err)
 	}
 
-	// 软删除后：普通查询必须查不到，但数据库里仍有 deleted_at。
-	if _, err := bots.Get(context.Background(), created.ID); err == nil {
-		t.Fatal("deleted bot must not be visible through normal queries")
-	}
+	// 1) 行必须真的没了（不是软删除留下的隐身影子）
 	var raw botmod.Bot
-	if err := db.Unscoped().First(&raw, "id = ?", created.ID).Error; err != nil {
-		t.Fatalf("row should still exist (soft delete): %v", err)
+	if err := db.Unscoped().First(&raw, "id = ?", created.ID).Error; err == nil {
+		t.Fatalf("bot row survived hard delete: %+v", raw)
 	}
-	if !raw.DeletedAt.Valid {
-		t.Fatal("deleted_at should be set")
+	if _, err := bots.Get(context.Background(), created.ID); err == nil {
+		t.Fatal("deleted bot must not be loadable")
 	}
 
-	// 会话必须仍在，且能解释自己的归属。
+	// 2) 会话仍在，并且能靠快照解释自己的归属
 	list, err := convs.List(context.Background(), wsID, "", "", 10)
 	if err != nil {
 		t.Fatalf("list conversations: %v", err)
@@ -98,20 +107,21 @@ func TestSoftDeleteKeepsConversationReadable(t *testing.T) {
 	}
 }
 
+// 删除不存在的 Bot 要报错，不能静默成功。
+func TestDeleteUnknownBot(t *testing.T) {
+	db := newBotTestDB(t)
+	cipher, _ := security.NewCipher("test-secret")
+	configs := modelmod.NewService(db, cipher)
+	bots := botmod.NewService(db, configs, nil)
+
+	if err := bots.Delete(context.Background(), uuid.NewString()); err == nil {
+		t.Fatal("deleting an unknown bot must fail")
+	}
+}
+
 // 列表接口不应触发 N+1：3 个 Bot + 2 个会话只允许常数级查询。
 func TestListBotsEnrichesWithoutNPlusOne(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/n.db"), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
-	})
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	if err := db.AutoMigrate(
-		&modelmod.Provider{}, &modelmod.Model{}, &modelmod.ModelConfig{},
-		&botmod.Bot{}, &convmod.Conversation{}, &convmod.Message{}, &convmod.MessagePart{},
-	); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	db := newBotTestDB(t)
 
 	cipher, _ := security.NewCipher("test-secret")
 	configs := modelmod.NewService(db, cipher)
@@ -158,3 +168,7 @@ func TestListBotsEnrichesWithoutNPlusOne(t *testing.T) {
 		}
 	}
 }
+
+// strPtr 返回指向 s 的指针。bot.Input 的字符串字段是指针型
+// （nil = 未传，非 nil = 显式赋值）。
+func strPtr(s string) *string { return &s }

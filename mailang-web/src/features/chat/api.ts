@@ -1,5 +1,5 @@
 import { http, qs } from '@/lib/http'
-import type { Conversation, ListResult, Message } from '@/lib/types'
+import type { Conversation, ListResult, Message, ReviewItem, RunRecord } from '@/lib/types'
 
 export async function listConversations(
   params: { bot_id?: string; q?: string; limit?: number; workspace_id?: string } = {},
@@ -40,4 +40,55 @@ export async function listMessages(
 
 export function cancelRun(runId: string): Promise<{ cancelled: boolean }> {
   return http.post<{ cancelled: boolean }>(`/runs/${runId}/cancel`)
+}
+
+export async function listRuns(conversationId: string, limit = 20): Promise<RunRecord[]> {
+  const data = await http.get<{ items: RunRecord[] }>(
+    `/conversations/${conversationId}/runs${qs({ limit })}`,
+  )
+  return data.items ?? []
+}
+
+export function getRun(runId: string): Promise<RunRecord> {
+  return http.get<RunRecord>(`/runs/${runId}`)
+}
+
+/** 回收站：已软删除的会话，按删除时间倒序 */
+export async function listDeletedConversations(limit = 30): Promise<Conversation[]> {
+  const data = await http.get<{ items: Conversation[] }>(
+    `/conversations/deleted${qs({ limit })}`,
+  )
+  return data.items ?? []
+}
+
+/** 恢复一个已软删除的会话；消息与历史原样保留 */
+export function restoreConversation(id: string): Promise<Conversation> {
+  return http.post<Conversation>(`/conversations/${id}/restore`)
+}
+
+/** 彻底删除：仅对已在回收站的会话有效，不可恢复。 */
+export function purgeConversation(id: string): Promise<{ purged: boolean }> {
+  return http.del<{ purged: boolean }>(`/conversations/${id}/purge`)
+}
+
+/** 清空回收站：销毁当前空间内所有已软删除的会话，返回销毁数量。 */
+export function purgeAllTrashed(): Promise<{ purged: number }> {
+  return http.del<{ purged: number }>('/conversations/deleted')
+}
+
+/** 记录人工验收结果。只接受 accepted / rejected。 */
+export function setMessageReview(
+  messageId: string,
+  status: 'accepted' | 'rejected',
+  note = '',
+): Promise<Message> {
+  return http.post<Message>(`/messages/${messageId}/review`, { status, note })
+}
+
+/** 待审核收件箱：本空间内未删除会话里的待验收回答 */
+export async function listPendingReviews(limit = 30): Promise<ReviewItem[]> {
+  const data = await http.get<{ items: ReviewItem[]; count: number }>(
+    `/reviews/pending${qs({ limit })}`,
+  )
+  return data.items ?? []
 }

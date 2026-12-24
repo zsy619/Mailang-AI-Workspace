@@ -15,22 +15,24 @@ import (
 )
 
 type DTO struct {
-	ID                 string `json:"id"`
-	WorkspaceID        string `json:"workspace_id"`
-	BotID              string `json:"bot_id"`
-	BotName            string `json:"bot_name"`
-	BotAvatar          string `json:"bot_avatar"`
-	UserID             string `json:"user_id"`
-	Title              string `json:"title"`
-	ModelConfigID      string `json:"model_config_id"`
-	ImageModelConfigID string `json:"image_model_config_id"`
-	VideoModelConfigID string `json:"video_model_config_id"`
-	Pinned             bool   `json:"pinned"`
-	MessageCount       int64  `json:"message_count"`
-	LastMessagePreview string `json:"last_message_preview"`
-	LastMessageAt      string `json:"last_message_at"`
-	CreatedAt          string `json:"created_at"`
-	UpdatedAt          string `json:"updated_at"`
+	ID                 string  `json:"id"`
+	WorkspaceID        string  `json:"workspace_id"`
+	BotID              string  `json:"bot_id"`
+	BotName            string  `json:"bot_name"`
+	BotAvatar          string  `json:"bot_avatar"`
+	UserID             string  `json:"user_id"`
+	Title              string  `json:"title"`
+	ModelConfigID      string  `json:"model_config_id"`
+	ImageModelConfigID string  `json:"image_model_config_id"`
+	VideoModelConfigID string  `json:"video_model_config_id"`
+	Pinned             bool    `json:"pinned"`
+	MessageCount       int64   `json:"message_count"`
+	TotalCostMicros    int64   `json:"total_cost_micros"`
+	DeletedAt          *string `json:"deleted_at"`
+	LastMessagePreview string  `json:"last_message_preview"`
+	LastMessageAt      string  `json:"last_message_at"`
+	CreatedAt          string  `json:"created_at"`
+	UpdatedAt          string  `json:"updated_at"`
 }
 
 type PartDTO struct {
@@ -49,16 +51,22 @@ type Usage struct {
 }
 
 type MessageDTO struct {
-	ID             string    `json:"id"`
-	ConversationID string    `json:"conversation_id"`
-	ParentID       *string   `json:"parent_id"`
-	Role           string    `json:"role"`
-	Status         string    `json:"status"`
-	ModelName      string    `json:"model_name"`
-	TokenUsage     *Usage    `json:"token_usage"`
-	Error          *string   `json:"error"`
-	Parts          []PartDTO `json:"parts"`
-	CreatedAt      string    `json:"created_at"`
+	ID             string  `json:"id"`
+	ConversationID string  `json:"conversation_id"`
+	ParentID       *string `json:"parent_id"`
+	Role           string  `json:"role"`
+	Status         string  `json:"status"`
+	ModelName      string  `json:"model_name"`
+	TokenUsage     *Usage  `json:"token_usage"`
+	// CostMicros 为本次生成成本（1e-6 元），写入时为快照。
+	CostMicros int64 `json:"cost_micros"`
+	// 审核维度：none / pending / accepted / rejected，与 status 语义分离
+	ReviewStatus string    `json:"review_status"`
+	ReviewedAt   *string   `json:"reviewed_at"`
+	ReviewNote   string    `json:"review_note"`
+	Error        *string   `json:"error"`
+	Parts        []PartDTO `json:"parts"`
+	CreatedAt    string    `json:"created_at"`
 }
 
 const defaultTitle = "新对话"
@@ -176,6 +184,13 @@ func (s *Service) List(ctx context.Context, workspaceID, botID, q string, limit 
 		dto.MessageCount = counts[items[i].ID]
 		out = append(out, dto)
 	}
+
+	// 成本同样一次聚合，避免逐行求和。
+	if costs, cerr := conversationCosts(s.db.WithContext(ctx), convIDs); cerr == nil {
+		for i := range out {
+			out[i].TotalCostMicros = costs[out[i].ID]
+		}
+	}
 	return out, nil
 }
 
@@ -241,7 +256,19 @@ func (s *Service) GetDTO(ctx context.Context, id string) (DTO, error) {
 	if err != nil {
 		return DTO{}, err
 	}
-	return s.toDTO(ctx, c), nil
+	dto := s.toDTO(ctx, c)
+	if costs, cerr := conversationCosts(s.db.WithContext(ctx), []string{id}); cerr == nil {
+		dto.TotalCostMicros = costs[id]
+	}
+	return dto, nil
+}
+
+// MarkPendingReview 把一条刚生成的回答标记为待审核。
+// 由 Bot 的 RequireReview 开关决定是否调用。
+func (s *Service) MarkPendingReview(ctx context.Context, messageID string) error {
+	return s.db.WithContext(ctx).Model(&Message{}).
+		Where("id = ?", messageID).
+		Update("review_status", ReviewPending).Error
 }
 
 // ---------- writing ----------
@@ -293,45 +320,206 @@ type UpdateInput struct {
 	VideoModelConfigID *string `json:"video_model_config_id"`
 }
 
+// Update 局部更新会话配置。
+//
+// 只写传入的字段（未传 = 不动，显式传空串 = 清空）。
+//
+// 为什么不用 Save(c)：Save 会把整行写回去。
+// TouchConversation（发消息时更新侧栏预览与自动标题）也在改这张表，
+// 两边如果交错，后写的那一方会把对方刚写的值覆盖回去——
+// 典型表现是「发完消息侧栏摘要又变回旧内容」。
+//
+// 用 map + Updates 只写真正要改的列，天然避免这类丢失更新。
 func (s *Service) Update(ctx context.Context, id string, in UpdateInput) (DTO, error) {
 	c, err := s.Get(ctx, id)
 	if err != nil {
 		return DTO{}, err
 	}
-	if in.Title != nil && strings.TrimSpace(*in.Title) != "" {
-		c.Title = strings.TrimSpace(*in.Title)
+	updates := map[string]any{}
+	if in.Title != nil {
+		title := strings.TrimSpace(*in.Title)
+		if title == "" {
+			// 标题不能是空串：会话列表靠标题区分，
+			// 空标题会让侧栏出现一排无名项。
+			return DTO{}, apperr.BadRequest("会话标题不能为空")
+		}
+		if len([]rune(title)) > 255 {
+			return DTO{}, apperr.BadRequest("会话标题不能超过 255 个字")
+		}
+		updates["title"] = title
 	}
 	if in.Pinned != nil {
-		c.Pinned = *in.Pinned
+		updates["pinned"] = *in.Pinned
 	}
 	if in.ModelConfigID != nil {
-		c.ModelConfigID = strings.TrimSpace(*in.ModelConfigID)
+		updates["model_config_id"] = strings.TrimSpace(*in.ModelConfigID)
 	}
 	if in.ImageModelConfigID != nil {
-		c.ImageModelConfigID = strings.TrimSpace(*in.ImageModelConfigID)
+		updates["image_model_config_id"] = strings.TrimSpace(*in.ImageModelConfigID)
 	}
 	if in.VideoModelConfigID != nil {
-		c.VideoModelConfigID = strings.TrimSpace(*in.VideoModelConfigID)
+		updates["video_model_config_id"] = strings.TrimSpace(*in.VideoModelConfigID)
 	}
-	if err := s.db.WithContext(ctx).Save(c).Error; err != nil {
+	if len(updates) == 0 {
+		// 什么都没传：不写库，直接返回当前值。
+		return s.toDTO(ctx, c), nil
+	}
+	if err := s.db.WithContext(ctx).Model(&Conversation{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 		return DTO{}, apperr.Wrap(err, "update conversation")
+	}
+	// 重新读一次，让返回的 DTO 带上服务端计算过的字段。
+	c, err = s.Get(ctx, id)
+	if err != nil {
+		return DTO{}, err
 	}
 	return s.toDTO(ctx, c), nil
 }
 
+// Delete 是软删除：只把会话标记为已删除，消息与 part 原样保留。
+//
+// 这样「删错了」可以恢复（Restore），历史也不会因为一次误操作永久消失。
+// 真正的清理应由后续的保留期任务负责，而不是删除请求本身。
 func (s *Service) Delete(ctx context.Context, id string) error {
 	if _, err := s.Get(ctx, id); err != nil {
 		return err
 	}
+	if err := s.db.WithContext(ctx).Delete(&Conversation{}, "id = ?", id).Error; err != nil {
+		return apperr.Wrap(err, "delete conversation")
+	}
+	return nil
+}
+
+// Restore 取消软删除，并返回恢复后的会话。
+func (s *Service) Restore(ctx context.Context, id string) (DTO, error) {
+	res := s.db.WithContext(ctx).Unscoped().Model(&Conversation{}).
+		Where("id = ? AND deleted_at IS NOT NULL", id).
+		Update("deleted_at", nil)
+	if res.Error != nil {
+		return DTO{}, apperr.Wrap(res.Error, "restore conversation")
+	}
+	if res.RowsAffected == 0 {
+		// 要么不存在，要么本来就没删。
+		return DTO{}, apperr.NotFound("conversation not found or not deleted")
+	}
+	return s.GetDTO(ctx, id)
+}
+
+// Purge 彻底删除一个已在回收站里的会话：消息、part、运行记录一并清除。
+//
+// 刻意要求「先软删除」才能调用：删除操作因此变成两步——
+// 误点一次只进回收站（可恢复），确认要销毁才走 purge。一步直删无法防止手滑。
+func (s *Service) Purge(ctx context.Context, id string) error {
+	// 用 Unscoped 检查是否为已删除状态；未删除时拒绝，避免绕过回收站。
+	var conv Conversation
+	if err := s.db.WithContext(ctx).Unscoped().First(&conv, "id = ?", id).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return apperr.NotFound("conversation not found")
+		}
+		return apperr.Wrap(err, "load conversation")
+	}
+	if !conv.DeletedAt.Valid {
+		return apperr.Conflict("请先删除会话（移入回收站）再彻底删除")
+	}
+
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("message_id IN (?)", tx.Model(&Message{}).Select("id").Where("conversation_id = ?", id)).Delete(&MessagePart{}).Error; err != nil {
+		// 子表用原始表名删，避免 Gorm 对软删除字段做隐式过滤。
+		if err := tx.Exec(
+			"DELETE FROM ai_message_part WHERE message_id IN (SELECT id FROM ai_message WHERE conversation_id = ?)", id,
+		).Error; err != nil {
 			return err
 		}
-		if err := tx.Where("conversation_id = ?", id).Delete(&Message{}).Error; err != nil {
+		if err := tx.Exec("DELETE FROM ai_message WHERE conversation_id = ?", id).Error; err != nil {
 			return err
 		}
-		return tx.Delete(&Conversation{}, "id = ?", id).Error
+		// 运行记录留着会变成孤儿：它对不存在的会话毫无意义。
+		// 但 ai_run 是可选能力（未启用运行记录的历史部署可能没有该表），
+		// 不能因为一张可选表缺失就让整个彻底删除失败。
+		if tx.Migrator().HasTable("ai_run") {
+			if err := tx.Exec("DELETE FROM ai_run WHERE conversation_id = ?", id).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Unscoped().Delete(&Conversation{}, "id = ?", id).Error
 	})
+}
+
+// PurgeAll 清空一个工作空间的回收站，返回实际销毁的会话数。
+//
+// 与 Purge 相同的两步约束：只处理已软删除的会话，绝不碰在用数据。
+func (s *Service) PurgeAll(ctx context.Context, workspaceID string) (int, error) {
+	var ids []string
+	if err := s.db.WithContext(ctx).Unscoped().Model(&Conversation{}).
+		Where("workspace_id = ? AND deleted_at IS NOT NULL", workspaceID).
+		Pluck("id", &ids).Error; err != nil {
+		return 0, apperr.Wrap(err, "list trashed conversations")
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(
+			"DELETE FROM ai_message_part WHERE message_id IN (SELECT id FROM ai_message WHERE conversation_id IN ?)", ids,
+		).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("DELETE FROM ai_message WHERE conversation_id IN ?", ids).Error; err != nil {
+			return err
+		}
+		if tx.Migrator().HasTable("ai_run") {
+			if err := tx.Exec("DELETE FROM ai_run WHERE conversation_id IN ?", ids).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Unscoped().Where("id IN ?", ids).Delete(&Conversation{}).Error
+	})
+	if err != nil {
+		return 0, apperr.Wrap(err, "purge trash")
+	}
+	return len(ids), nil
+}
+
+// ListDeleted 返回回收站内容（已软删除的会话），最新删除在前。
+func (s *Service) ListDeleted(ctx context.Context, workspaceID string, limit int) ([]DTO, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	var items []Conversation
+	if err := s.db.WithContext(ctx).Unscoped().
+		Where("workspace_id = ? AND deleted_at IS NOT NULL", workspaceID).
+		Order("deleted_at desc").Limit(limit).Find(&items).Error; err != nil {
+		return nil, apperr.Wrap(err, "list deleted conversations")
+	}
+	out := make([]DTO, 0, len(items))
+	ids := make([]string, 0, len(items))
+	for i := range items {
+		dto := baseConvDTO(&items[i])
+		if items[i].DeletedAt.Valid {
+			deleted := items[i].DeletedAt.Time.UTC().Format(time.RFC3339)
+			dto.DeletedAt = &deleted
+		}
+		out = append(out, dto)
+		ids = append(ids, items[i].ID)
+	}
+
+	// 回收站也要显示真实消息数：恒为 0 会让人误以为历史已被清空。
+	var counts []struct {
+		ConversationID string
+		Total          int64
+	}
+	if err := s.db.WithContext(ctx).Model(&Message{}).
+		Select("conversation_id, COUNT(*) AS total").
+		Where("conversation_id IN ?", ids).
+		Group("conversation_id").Scan(&counts).Error; err == nil {
+		byID := make(map[string]int64, len(counts))
+		for _, c := range counts {
+			byID[c.ConversationID] = c.Total
+		}
+		for i := range out {
+			out[i].MessageCount = byID[out[i].ID]
+		}
+	}
+	return out, nil
 }
 
 // ---------- messages ----------
@@ -365,6 +553,9 @@ func toMessageDTO(m *Message, parts []PartDTO) MessageDTO {
 		Role:           m.Role,
 		Status:         m.Status,
 		ModelName:      m.ModelName,
+		CostMicros:     m.CostMicros,
+		ReviewStatus:   m.ReviewStatus,
+		ReviewNote:     m.ReviewNote,
 		Parts:          parts,
 		CreatedAt:      m.CreatedAt.UTC().Format(time.RFC3339),
 	}
@@ -378,6 +569,10 @@ func toMessageDTO(m *Message, parts []PartDTO) MessageDTO {
 	if m.Error != "" {
 		e := m.Error
 		dto.Error = &e
+	}
+	if m.ReviewedAt != nil {
+		at := m.ReviewedAt.UTC().Format(time.RFC3339)
+		dto.ReviewedAt = &at
 	}
 	if dto.Parts == nil {
 		dto.Parts = []PartDTO{}
@@ -425,6 +620,11 @@ func (s *Service) Messages(ctx context.Context, convID, before string, limit int
 type PromptMessage struct {
 	Role    string
 	Content string
+	// AttachmentIDs 是这条消息里引用过的附件（part_type=image）。
+	//
+	// 只带 id，不在这里读文件内容：历史裁剪会砍掉大部分消息，
+	// 先把所有图片读进内存是浪费。真正组装请求时按需读。
+	AttachmentIDs []string
 }
 
 // History returns the usable tail of the conversation. Only `completed`
@@ -458,15 +658,25 @@ func (s *Service) History(ctx context.Context, convID string, limit int) ([]Prom
 			continue
 		}
 		var b strings.Builder
+		var attachments []string
 		for _, p := range parts[m.ID] {
-			if p.PartType == "text" {
+			switch p.PartType {
+			case "text":
 				b.WriteString(p.Content)
+			case "image":
+				// image part 的 content 就是附件 id。
+				// 用 content 列而不是 metadata：少一层 JSON 解析，
+				// 而且这个 id 就是这一列唯一有意义的内容。
+				if id := strings.TrimSpace(p.Content); id != "" {
+					attachments = append(attachments, id)
+				}
 			}
 		}
-		if b.Len() == 0 {
+		// 只有图片没有文字的消息也要保留：用户可能就想让模型看图。
+		if b.Len() == 0 && len(attachments) == 0 {
 			continue
 		}
-		out = append(out, PromptMessage{Role: m.Role, Content: b.String()})
+		out = append(out, PromptMessage{Role: m.Role, Content: b.String(), AttachmentIDs: attachments})
 	}
 	return out, nil
 }
@@ -519,7 +729,7 @@ func (s *Service) CreatePart(ctx context.Context, messageID, partType, content s
 	return part, nil
 }
 
-func (s *Service) FinalizeMessage(ctx context.Context, messageID, partID, status, content, errMsg string, usage Usage) error {
+func (s *Service) FinalizeMessage(ctx context.Context, messageID, partID, status, content, errMsg string, usage Usage, costMicros int64) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&MessagePart{}).Where("id = ?", partID).Update("content", content).Error; err != nil {
 			return err
@@ -529,6 +739,7 @@ func (s *Service) FinalizeMessage(ctx context.Context, messageID, partID, status
 			"prompt_tokens":     usage.PromptTokens,
 			"completion_tokens": usage.CompletionTokens,
 			"total_tokens":      usage.TotalTokens,
+			"cost_micros":       costMicros,
 			"error":             errMsg,
 		}
 		return tx.Model(&Message{}).Where("id = ?", messageID).Updates(updates).Error

@@ -2,6 +2,8 @@
 
 > 优化清单（**132 条唯一项**，已修 12 条）与每轮落地范围见 [optimization-backlog.md](optimization-backlog.md)。这份清单由两份各 100 条的草案合并去重而成，是唯一的 backlog。
 > 本文件只保留阶段性目标，不重复条目。
+>
+> **当前缺口盘点**（2026-12-24，核实过代码事实）：[gap-review-2026-12-24.md](gap-review-2026-12-24.md)。
 
 ## 已完成的一轮工程加固（v0.1.1）
 
@@ -22,17 +24,18 @@
 - SSE 流式对话、停止生成、重新生成、Token 用量、Markdown + 代码高亮
 - 模型配置管理、连通性测试、AES-GCM 密钥加密
 - 空间与 Skills 目录、个人设置
+- Skill 的创建 / 编辑 / 删除 / 停用，按工作空间隔离，绑定到 Bot
 - Docker Compose（PostgreSQL + Nginx）部署
 - 后端测试：Gateway 事件契约、完整流式落库、取消保留部分内容
 
 ## P1 · 多模型深化 + Agent 骨架
 
 - Provider 故障切换与重试策略（`gateway/middleware/retry.go`）
-- 用量统计与成本核算（按 workspace / bot / model 聚合）
-- Bot 配置版本管理（`ai_bot_version`），历史会话可追溯
+- 用量统计与成本核算（按 workspace / bot / model 聚合）—— 当前只能按会话聚合
+- Bot 配置版本管理（`ai_bot_version`），历史会话可追溯 ✅ 已交付（`ai_bot_revision` + 一键回滚）
 - Agent 执行引擎：`ai_agent_run` / `ai_tool_call`，Bot 绑定 Skills
 - 工具调用白名单与受限执行环境（禁止模型直接触达宿主机）
-- 附件上传（MinIO/S3）与 Vision 能力路由
+- 附件上传（MinIO/S3）与 Vision 能力路由 —— 盘点见 `gap-review-2026-12-24.md`
 
 ## P2 · 知识库与 RAG
 

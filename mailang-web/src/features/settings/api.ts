@@ -40,3 +40,11 @@ export function deleteConfig(id: string): Promise<{ deleted: boolean }> {
 export function testConfig(id: string): Promise<{ ok: boolean; latency_ms: number; message: string }> {
   return http.post<{ ok: boolean; latency_ms: number; message: string }>(`/model-configs/${id}/test`)
 }
+
+/** 修改模型参考单价（元 / 百万 token）。价格挂在模型上，影响所有共用该模型的配置。 */
+export function updateModelPrice(
+  modelId: string,
+  input: { price_input?: number; price_output?: number },
+): Promise<ModelInfo> {
+  return http.patch<ModelInfo>(`/models/${modelId}`, input)
+}

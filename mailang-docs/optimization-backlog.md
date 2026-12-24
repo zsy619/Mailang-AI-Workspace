@@ -2,7 +2,11 @@
 
 > 本文件由两份各 100 条的清单**合并去重**而来：保留 `A-01 / B-01 / C-01` 的分区编号（可读性更好），
 > 把另一份按 01–100 顺序编号的条目并入对应分区，重号条目只保留一条并注明来源。
-> **去重后共 132 条**（原始 200 条中重叠 68 条），其中 **已修 23 条**。
+> **去重后共 132 条**（原始 200 条中重叠 68 条），其中 **已修 25 条**。
+>
+> **最后核对：2026-12-24**。此后交付了 6 轮（成员校验、Skill 回收站、
+> 保留期清理、局部更新、孤儿清理 + UI、备份加密），
+> 逐条核实后新增勾选 A-14、C-05 两条。
 >
 > 编号规则：分区字母 + 两位序号。新增条目不重排旧号，避免历史引用失效。
 > severity：**P0** 正确性·安全·丢数据 / **P1** 性能·体验 / **P2** 工程化·规范。
@@ -27,9 +31,9 @@
 - [ ] **A-11 · P1** 消息分页只用 `created_at` —— 同毫秒（批量导入）会漏或重；用 `(created_at, id)` 复合游标 + 复合索引（原 08 并入本条）。
 - [ ] **A-12 · P2** 删除会话用子查询删 part —— `Where("message_id IN (?)", 子查询)` 在 SQLite 上等价全表扫，先取 id 列表再批量删更稳。
 - [ ] **A-13 · P2** 自动标题噪声大 —— 取首条前 24 字可能截在反引号/围栏中间；复用 `PlainPreview` 并避开代码围栏。
-- [ ] **A-14 · P2** 无回收站 —— 会话/消息删除即永久（Bot 已软删除，其余未跟进）；建议 `deleted_at` + 30 天清理任务（原 02 并入本条）。
+- [x] **A-14 · P2** 无回收站 —— 会话/消息删除即永久（Bot 已软删除，其余未跟进）；建议 `deleted_at` + 30 天清理任务（原 02 并入本条）。 ✅ 已交付：会话软删除 + 回收站 + 恢复 + 彻底删除 + 清空（`conversation/service.go`，迁移 4）；Skill 回收站也已交付（迁移 12）。
 - [ ] **A-15 · P1** 缺唯一约束 —— Bot 可同名；同一 `(provider_id, model_code)` 可建多份配置，只能靠 UI 引导。（原 06）
-- [ ] **A-16 · P2** 种子数据判定过窄 —— 用固定 UUID 且只看 `sys_user` 数量；删光 Bot 后重启不会重建演示数据。（原 10）
+- [ ] **A-16 · P2** 种子数据判定过窄 —— 用固定 UUID 且只看 `sys_user` 数量；删光 Bot 后重启不会重建演示数据。 ✅ 部分修复：迁移 11 给全新库的种子 Bot 补拍 v1 快照（`seed_revision.go`），且演示数据按 `sys_user` 计数只写一次。**但「删光 Bot 后重启不重建」这一点仍未改**（这是刻意的：不该把用户删掉的演示数据变回来）。（原 10）
 - [ ] **A-17 · P1** 每条消息两次会话写 —— `TouchConversation` 内部先 `Get` 再 `Updates`；合并为单条 `UPDATE ... RETURNING`。（原 18）
 - [x] **A-18 · P1** 重新生成未校验归属 —— 原实现按 id 在最近 200 条里找，找到就删，不校验角色。✅ 三重校验：`GetMessage(convID, id)` 限定会话、角色必须是 `assistant`、且必须是末尾消息；`DeleteMessage` 的 WHERE 也带上 `conversation_id`。回归：`chat/regenerate_test.go` 四个用例（拒 user 消息 / 拒跨会话 / 拒非末尾 / 正常替换）。
 - [ ] **A-19 · P2** thinking part 顺序失真 —— 固定 `sort_order = -1` 且只在首个 `thinking_delta` 建 part；模型先出正文再出思考时，数据顺序与到达顺序不符。（原 34）
@@ -58,8 +62,8 @@
 - [ ] **C-02 · P1** 无故障切换 —— 主供应商挂了不会落到备用配置；`models` 已有 `enabled`，可直接做 fallback 链。（原 30）
 - [x] **C-03 · P0** 流式无 idle 超时 —— 原 `http.Client{Timeout: 0}`，半开连接会**泄漏 goroutine**。✅ 已加 `gateway/idle.go`（响应头超时 + 读 idle 超时）。
 - [ ] **C-04 · P1** 只发 `max_tokens` —— o1/o3 系列要求 `max_completion_tokens`；按模型能力分支。
-- [ ] **C-05 · P1** 无 tool calling —— `capabilities.tool_calling` 只是标签，未实现 `tools` / `tool_calls`；Anthropic 侧也未处理 `content_block_start` 的 `tool_use`（原 39 并入本条）。Agent（P1）会卡在这。
-- [ ] **C-06 · P1** 无视觉/多模态 —— 消息 part 留了 `image` 类型，但适配器只发纯文本。
+- [x] **C-05 · P1** 无 tool calling —— `capabilities.tool_calling` 只是标签，未实现 `tools` / `tool_calls`；Anthropic 侧也未处理 `content_block_start` 的 `tool_use`（原 39 并入本条）。Agent（P1）会卡在这。 ✅ 已交付：Anthropic 与 OpenAI 兼容协议的 tool calling + 工具循环（`anthropic-tools-delivery.md`、`b1-tool-calling-delivery.md`）。
+- [x] **C-06 · P1** 无视觉/多模态 —— 消息 part 留了 `image` 类型，但适配器只发纯文本。✅ 已交付：上传接口 + image part + OpenAI/Anthropic 多模态组装（`attachment-vision-delivery.md`）。**未做**：服务端缩放、vision 能力位路由。
 - [ ] **C-07 · P1** Anthropic 未用 prompt caching —— 长 system prompt 每次都计费；加 `cache_control`。
 - [ ] **C-08 · P1** Gemini 未注册 —— 文档列了 Gemini，`Registry.Get("gemini")` 直接报「暂不支持」；要么实现，要么从文档移除。
 - [x] **C-09 · P0** 无上下文裁剪 —— 原固定取 40 条消息，超窗口直接 400。✅ 已加 `EstimateTokens` / `TokenBudget` / `TrimHistory`（按 token 预算裁剪，且不丢当前提问）。
@@ -95,7 +99,7 @@
 - [ ] **E-05 · P1** 无 OpenAPI —— 契约靠手写 `api-contract.md`，已出现漂移（compatible / Gemini / 软删除）；生成 spec 并做响应校验测试。前端 `types.ts` 与 Go DTO 双份手写的根因也在此（原 26、71 并入本条）。
 - [ ] **E-06 · P1** `next_cursor` 恒为 null —— 列表实际不支持翻页，Bot/会话超过 limit 就看不到；实现游标或明确只返回总数（原 21 并入本条）。
 - [ ] **E-07 · P1** 无幂等键 —— 同 B-14，API 层也应有 `Idempotency-Key` 落表去重。
-- [ ] **E-08 · P2** 校验薄弱 —— `response.Bind` 依赖 `vd` 标签，但多数 DTO 没写；名称/长度/枚举都没约束。
+- [ ] **E-08 · P2** 校验薄弱 —— `response.Bind` 依赖 `vd` 标签，但多数 DTO 没写；名称/长度/枚举都没约束。 ✅ 部分修复：重要字段已加校验（空间名/Skill 名/标题长度、会话标题非空、模型分类枚举、价格范围）。**但枚举类型化（E-09）仍未做**。
 - [ ] **E-09 · P2** 枚举裸字符串 —— `role/status/part_type/protocol` 全是 string；改类型常量 + 入口校验，错误码也建议集中枚举（原 22）。
 - [ ] **E-10 · P1** `.env.example` 是死配置 —— 列了 `OPENAI_API_KEY` 等，代码从不读取；要么实现「启动时按 env 预置供应商」，要么删掉。
 - [ ] **E-11 · P2** `make install` 不幂等 —— 前端已装仍会跑 `pnpm install`；加 `[ -d node_modules ]` 判断与工具检查。
@@ -179,9 +183,9 @@
 | --- | --- |
 | 来源 | 清单甲（`A-01` 编号体系，96 条实体项）+ 清单乙（`01–100` 顺序编号） |
 | 去重 | 68 条重叠（N+1、软删除、history 裁剪、心跳、重试、CORS、虚拟列表、测试/lint 等） |
-| 结果 | **132 条唯一项**，已修 23 条 |
+| 结果 | **132 条唯一项**，已修 25 条 |
 | 编号策略 | 保留甲的分区编号；乙的条目并入对应分区并标注「（原 xx）」；新增条目续号，不重排旧号 |
-| 已修条目 | A-01 A-02 A-03 A-04 A-05 A-06 A-09 A-18 · B-01 B-04 · C-03 C-09 · D-01 D-02 · E-03 E-04 · F-01 F-02 F-03 F-04 F-06 F-08 · G-15 |
+| 已修条目 | A-01 A-02 A-03 A-04 A-05 A-06 A-09 A-14 A-18 · B-01 B-04 · C-03 C-05 C-09 · D-01 D-02 · E-03 E-04 · F-01 F-02 F-03 F-04 F-06 F-08 · G-15 |
 
 ## 建议修复顺序
 
@@ -196,6 +200,27 @@
 | 7 | **H-04 / H-03 / H-09** 可读性与可访问性 | 低成本、立刻可感知 |
 | 8 | **E-05** OpenAPI | 消除前后端类型手抄与文档漂移的根因 |
 | 9 | **G-05 / G-17** 侧栏刷新粒度 | 数据一多就慢，改动小收益大 |
+
+## 清单之外新增的能力（2026-07-23 ~ 2026-12-24）
+
+原清单是「现有实现的改进项」，不含新功能。以下是之后新做出来的，
+**不占用上面的 132 条编号**：
+
+| 能力 | 交付文档 |
+| --- | --- |
+| Bot 配置版本化 + 一键回滚 | `bot-revision-delivery.md` |
+| Skill 的创建/编辑/删除 UI + 工作空间隔离 | `skill-ui-delivery.md` |
+| 会话回收站 + 恢复 + 彻底删除 | `recycle-bin-delivery.md` |
+| Anthropic 协议工具调用 | `anthropic-tools-delivery.md` |
+| 定时备份 + 恢复脚本 | `scheduled-backup-delivery.md`、`backup-restore-delivery.md` |
+| 保留期清理任务（janitor） | `retention-janitor-delivery.md` |
+| `PUT /bots/:id` 改为部分更新 | `partial-update-delivery.md` |
+| 删空间连带清理 Skill / 绑定 / 版本 | `workspace-delete-cleanup-delivery.md` |
+| workspace 成员归属校验（跨空间访问 403） | `workspace-member-check-delivery.md` |
+| Skill 回收站 + 会话局部更新 + 孤儿巡检 | `skill-trash-and-orphans-delivery.md` |
+| 保留期清理扩展到 Skill + 全量局部更新 + 孤儿清理 | `retention-partial-update-orphan-cleanup-delivery.md` |
+| 数据维护 UI（巡检 / 清理 / 备份） | `maintenance-ui-delivery.md` |
+| 备份文件加密（AES-GCM 分块流式） | `backup-encryption-delivery.md` |
 
 ## 验收入口
 
