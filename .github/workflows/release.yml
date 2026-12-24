@@ -85,11 +85,25 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: 生成镜像标签
-        id: meta
+      - name: 生成后端镜像标签
+        id: meta-server
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository }}
+          # GHCR 要求镜像路径**全小写**。仓库名里有大写字母
+          # （Mailang-AI-Workspace），直接用 github.repository 会被拒：
+          #   invalid reference format / repository name must be lowercase
+          # 所以这里显式写死小写路径，而不是靠 github.repository 推导。
+          images: ghcr.io/${{ github.repository_owner }}/mailang-ai-workspace-server
+          tags: |
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+            type=raw,value=latest
+
+      - name: 生成前端镜像标签
+        id: meta-web
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/mailang-ai-workspace-web
           tags: |
             type=ref,event=tag
             type=semver,pattern={{version}}
@@ -102,8 +116,8 @@ jobs:
           file: deployments/Dockerfile.server
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          tags: ${{ steps.meta-server.outputs.tags }}
+          labels: ${{ steps.meta-server.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -114,8 +128,8 @@ jobs:
           file: deployments/Dockerfile.web
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          tags: ${{ steps.meta-web.outputs.tags }}
+          labels: ${{ steps.meta-web.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

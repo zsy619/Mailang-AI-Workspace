@@ -148,7 +148,6 @@ volumes:
 ### 附件存储位置
 
 附件（图片）**不在数据库里**，是磁盘上的文件。默认位置由 `MAILANG_UPLOAD_DIR` 决定。
-
 compose 里已经挂好了持久化卷：
 
 | 服务 | 容器路径 | 卷 |
@@ -161,6 +160,20 @@ compose 里已经挂好了持久化卷：
 > [!WARNING] 换了 compose 配置记得重建卷
 > 加卷之后旧容器里的数据不会自动迁移。需要的话先备份再重建：
 > `docker compose -f deployments/docker-compose.yml down` → `make up`。
+
+### 用发布镜像而不是本地构建
+
+每个版本都会往 GitHub Container Registry 推两个镜像（多架构，amd64 + arm64）：
+
+```bash
+docker pull ghcr.io/zsy619/mailang-ai-workspace-server:0.1.0
+docker pull ghcr.io/zsy619/mailang-ai-workspace-web:0.1.0
+```
+
+> [!NOTE] 镜像路径必须全小写
+> 仓库名 `Mailang-AI-Workspace` 含大写，但 GHCR 只接受小写路径，
+> 所以镜像名是 `mailang-ai-workspace-server` / `-web`。
+> 要用官方镜像，把 compose 里的 `build:` 换成 `image:` 即可。
 
 ### 形态三 · 裸机运行（开发 / 内网）
 
