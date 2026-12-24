@@ -164,12 +164,15 @@ func (s *Service) ListPage(ctx context.Context, workspaceID, botID, q string, li
 	// pinned 是布尔（SQLite 存 0/1，PG 存 true/false），
 	// 直接参与行值比较两边都成立。
 	//
+	// **时间戳必须原样绑定文本**（不是 time.Time）—— 见 cursor.SortKeyOf
+	// 的注释：SQLite 比的是字符串，两种格式不等价。
+	//
 	// 非法游标 → 当作没有游标（从头开始）。
 	if fields, err := cursor.Decode(cur); err == nil && len(fields) == 3 {
 		if ts, terr := cursor.DecodeTime(fields[1]); terr == nil {
 			query = query.Where(
 				"(pinned, COALESCE(last_message_at, created_at), id) < (?, ?, ?)",
-				fields[0] == "1", ts, fields[2],
+				fields[0] == "1", cursor.SortKeyOf(ts), fields[2],
 			)
 		}
 	}

@@ -2,6 +2,7 @@ package maintenance
 
 import (
 	"context"
+	"github.com/mailang/mailang-server/internal/platform/dbtime"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -14,7 +15,8 @@ import (
 func orphanDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/orphan.db"), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
+		NowFunc: dbtime.Now,
+		Logger:  logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
 		t.Fatalf("open: %v", err)

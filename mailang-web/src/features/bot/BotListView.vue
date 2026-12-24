@@ -1,20 +1,22 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Bot as BotIcon, MessageSquare, Pencil, Plus, Search, Settings2, Trash2 } from 'lucide-vue-next'
 
 import PageHeader from '@/components/layout/PageHeader.vue'
 import Avatar from '@/components/ui/Avatar.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
-import { deleteBot, listBots } from './api'
+import { deleteBot, listBotsPage } from './api'
 import { createConversation } from '@/features/chat/api'
 import type { Bot } from '@/lib/types'
 import { useAppStore } from '@/stores/app'
+import { useSessionStore } from '@/stores/session'
 import { useToast } from '@/lib/toast'
 import { relativeTime } from '@/lib/utils'
 
 const router = useRouter()
 const app = useAppStore()
+const session = useSessionStore()
 const toast = useToast()
 
 const bots = ref<Bot[]>([])
@@ -23,27 +25,63 @@ const query = ref('')
 const deleting = ref<Bot | null>(null)
 const opening = ref<string | null>(null)
 
-const filtered = computed(() => {
-  const q = query.value.trim().toLowerCase()
-  if (!q) return bots.value
-  return bots.value.filter(
-    (b) =>
-      b.name.toLowerCase().includes(q) ||
-      b.description.toLowerCase().includes(q) ||
-      b.tags.some((t) => t.toLowerCase().includes(q)),
-  )
-})
+// 搜索改成**服务端**搜索。
+//
+// 之前是客户端过滤：它要求先把**全部** Bot 拉下来。
+// 而服务端现在不给全量（默认 50、上限 200），
+// 客户端过滤在超过一页时就会漏结果 —— 且用户完全看不出来。
+//
+// 现在：输入 → 防抖 → 带 q 重新拉第一页。
+const filtered = computed(() => bots.value)
+
+const PAGE = 50
+const nextCursor = ref('')
+const loadingMore = ref(false)
+// 总数来自工作空间的统计（不是「已加载条数」）。
+const totalCount = computed(() => session.workspace?.bot_count ?? bots.value.length)
+const hasMore = computed(() => nextCursor.value !== '')
+
+let searchTimer = 0
 
 async function load() {
   loading.value = true
   try {
-    bots.value = await listBots()
+    const page = await listBotsPage({ q: query.value.trim() || undefined, limit: PAGE })
+    bots.value = page.items ?? []
+    nextCursor.value = page.next_cursor ?? ''
   } catch (err) {
     toast.error((err as Error).message)
   } finally {
     loading.value = false
   }
 }
+
+/** 加载下一页（追加）。 */
+async function loadMore() {
+  if (!hasMore.value || loadingMore.value) return
+  loadingMore.value = true
+  try {
+    const page = await listBotsPage({
+      q: query.value.trim() || undefined,
+      limit: PAGE,
+      cursor: nextCursor.value,
+    })
+    bots.value = [...bots.value, ...(page.items ?? [])]
+    nextCursor.value = page.next_cursor ?? ''
+  } catch (err) {
+    toast.error((err as Error).message)
+  } finally {
+    loadingMore.value = false
+  }
+}
+
+// 搜索防抖：避免每敲一个字就发一次请求。
+watch(query, () => {
+  window.clearTimeout(searchTimer)
+  searchTimer = window.setTimeout(() => void load(), 250)
+})
+
+onBeforeUnmount(() => window.clearTimeout(searchTimer))
 
 async function startChat(bot: Bot) {
   opening.value = bot.id
@@ -77,7 +115,7 @@ watch(() => app.revision, () => void load())
 
 <template>
   <div class="flex h-full min-h-0 flex-col">
-    <PageHeader title="Bot" :description="`共 ${bots.length} 个智能体，可分别绑定不同模型与提示词`">
+    <PageHeader title="Bot" :description="`共 ${totalCount} 个智能体，可分别绑定不同模型与提示词`">
       <template #actions>
         <div class="relative">
           <Search :size="14" class="absolute left-2.5 top-1/2 -translate-y-1/2 text-dim2" />
@@ -163,6 +201,14 @@ watch(() => app.revision, () => void load())
               </div>
             </div>
           </article>
+        </div>
+
+        <!-- 加载更多：只在服务端说「还有下一页」时出现。
+             没有它，一页 50 条之外的内容就永远看不到。 -->
+        <div v-if="hasMore" class="mt-4 flex justify-center">
+          <button type="button" class="ml-btn" :disabled="loadingMore" @click="loadMore">
+            {{ loadingMore ? '加载中…' : '加载更多' }}
+          </button>
         </div>
       </div>
     </div>

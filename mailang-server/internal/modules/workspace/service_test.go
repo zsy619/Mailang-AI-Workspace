@@ -9,18 +9,20 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
-	botmod "github.com/mailang/mailang-server/internal/modules/bot"
+	"github.com/mailang/mailang-server/internal/modules/bot"
 	convmod "github.com/mailang/mailang-server/internal/modules/conversation"
 	modelmod "github.com/mailang/mailang-server/internal/modules/models"
 	skillmod "github.com/mailang/mailang-server/internal/modules/skill"
 	wsmod "github.com/mailang/mailang-server/internal/modules/workspace"
+	"github.com/mailang/mailang-server/internal/platform/dbtime"
 	"github.com/mailang/mailang-server/internal/platform/security"
 )
 
 func openDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/ws.db"), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
+		NowFunc: dbtime.Now,
+		Logger:  logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
@@ -28,7 +30,7 @@ func openDB(t *testing.T) *gorm.DB {
 	if err := db.AutoMigrate(
 		&wsmod.Workspace{}, &wsmod.Member{},
 		&modelmod.Provider{}, &modelmod.Model{}, &modelmod.ModelConfig{},
-		&botmod.Bot{}, &botmod.Revision{}, &convmod.Conversation{}, &convmod.Message{}, &convmod.MessagePart{},
+		&bot.Bot{}, &bot.Revision{}, &convmod.Conversation{}, &convmod.Message{}, &convmod.MessagePart{},
 		&skillmod.Skill{}, &skillmod.BotSkill{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -42,9 +44,9 @@ func TestCreateUpdateDeleteAndIsolation(t *testing.T) {
 	svc := wsmod.NewService(db)
 	cipher, _ := security.NewCipher("test-secret")
 	models := modelmod.NewService(db, cipher)
-	bots := botmod.NewService(db, models, nil)
+	bots := bot.NewService(db, models, nil)
 	convs := convmod.NewService(db, bots)
-	bots = botmod.NewService(db, models, convs)
+	bots = bot.NewService(db, models, convs)
 
 	owner := uuid.NewString()
 	first, err := svc.Create(ctx, owner, wsmod.CreateInput{Name: "默认空间", Description: "第一个"})
@@ -73,7 +75,7 @@ func TestCreateUpdateDeleteAndIsolation(t *testing.T) {
 		t.Fatalf("expected 3 default configs, got %d %v", len(cfgs), err)
 	}
 
-	created, err := bots.Create(ctx, second.ID, botmod.Input{Name: "空间 Bot"})
+	created, err := bots.Create(ctx, second.ID, bot.Input{Name: "空间 Bot"})
 	if err != nil {
 		t.Fatalf("create bot: %v", err)
 	}

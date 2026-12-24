@@ -11,32 +11,34 @@ import (
 
 	"github.com/glebarez/sqlite"
 
-	botmod "github.com/mailang/mailang-server/internal/modules/bot"
+	"github.com/mailang/mailang-server/internal/modules/bot"
 	convmod "github.com/mailang/mailang-server/internal/modules/conversation"
 	modelmod "github.com/mailang/mailang-server/internal/modules/models"
+	"github.com/mailang/mailang-server/internal/platform/dbtime"
 	"github.com/mailang/mailang-server/internal/platform/security"
 )
 
 func newCountsFixture(t *testing.T) (*convmod.Service, *gorm.DB, string) {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/counts.db"), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
+		NowFunc: dbtime.Now,
+		Logger:  logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
 	if err := db.AutoMigrate(
 		&modelmod.Provider{}, &modelmod.Model{}, &modelmod.ModelConfig{},
-		&botmod.Bot{}, &botmod.Revision{},
+		&bot.Bot{}, &bot.Revision{},
 		&convmod.Conversation{}, &convmod.Message{}, &convmod.MessagePart{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	cipher, _ := security.NewCipher("test-secret")
 	configs := modelmod.NewService(db, cipher)
-	bots := botmod.NewService(db, configs, nil)
+	bots := bot.NewService(db, configs, nil)
 	convs := convmod.NewService(db, bots)
-	bots = botmod.NewService(db, configs, convs)
+	bots = bot.NewService(db, configs, convs)
 
 	wsID := uuid.NewString()
 	provider := &modelmod.Provider{ID: uuid.NewString(), Name: "演示", Protocol: "mock"}
@@ -73,7 +75,7 @@ func TestCountsByBotCoversEveryRequestedID(t *testing.T) {
 	// 3 个 Bot：两个零会话，一个有 2 个会话。
 	botIDs := make([]string, 0, 3)
 	for _, name := range []string{"A", "B", "C"} {
-		bot := &botmod.Bot{
+		bot := &bot.Bot{
 			ID: uuid.NewString(), WorkspaceID: wsID, Name: name,
 			CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 		}
@@ -126,7 +128,7 @@ func TestCountsByBotExcludesSoftDeletedConversations(t *testing.T) {
 	ctx := context.Background()
 
 	botID := uuid.NewString()
-	bot := &botmod.Bot{
+	bot := &bot.Bot{
 		ID: botID, WorkspaceID: wsID, Name: "唯一 Bot",
 		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 	}

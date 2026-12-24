@@ -9,11 +9,12 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
-	botmod "github.com/mailang/mailang-server/internal/modules/bot"
+	"github.com/mailang/mailang-server/internal/modules/bot"
 	convmod "github.com/mailang/mailang-server/internal/modules/conversation"
 	idmod "github.com/mailang/mailang-server/internal/modules/identity"
 	modelmod "github.com/mailang/mailang-server/internal/modules/models"
 	wsmod "github.com/mailang/mailang-server/internal/modules/workspace"
+	"github.com/mailang/mailang-server/internal/platform/dbtime"
 	"github.com/mailang/mailang-server/internal/platform/security"
 )
 
@@ -21,7 +22,8 @@ import (
 // 批量路径必须给出与逐个查询完全一致的结果，且查询次数与空间数无关。
 func TestToDTOsMatchesPerWorkspaceCounts(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/ws.db"), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
+		NowFunc: dbtime.Now,
+		Logger:  logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
@@ -29,16 +31,16 @@ func TestToDTOsMatchesPerWorkspaceCounts(t *testing.T) {
 	if err := db.AutoMigrate(
 		&idmod.User{}, &wsmod.Workspace{}, &wsmod.Member{},
 		&modelmod.Provider{}, &modelmod.Model{}, &modelmod.ModelConfig{},
-		&botmod.Bot{}, &botmod.Revision{}, &convmod.Conversation{}, &convmod.Message{}, &convmod.MessagePart{},
+		&bot.Bot{}, &bot.Revision{}, &convmod.Conversation{}, &convmod.Message{}, &convmod.MessagePart{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 
 	cipher, _ := security.NewCipher("test-secret")
 	configs := modelmod.NewService(db, cipher)
-	bots := botmod.NewService(db, configs, nil)
+	bots := bot.NewService(db, configs, nil)
 	convs := convmod.NewService(db, bots)
-	bots = botmod.NewService(db, configs, convs)
+	bots = bot.NewService(db, configs, convs)
 	wsSvc := wsmod.NewService(db)
 	ctx := context.Background()
 
@@ -72,7 +74,7 @@ func TestToDTOsMatchesPerWorkspaceCounts(t *testing.T) {
 			}
 		}
 		for b := 0; b < want.bots; b++ {
-			if _, err := bots.Create(ctx, ws.ID, botmod.Input{Name: uuid.NewString()[:8]}); err != nil {
+			if _, err := bots.Create(ctx, ws.ID, bot.Input{Name: uuid.NewString()[:8]}); err != nil {
 				t.Fatalf("create bot: %v", err)
 			}
 		}
@@ -81,7 +83,7 @@ func TestToDTOsMatchesPerWorkspaceCounts(t *testing.T) {
 		wantConvs[i] = int64(want.convs)
 		var botID string
 		if want.convs > 0 {
-			bot, err := bots.Create(ctx, ws.ID, botmod.Input{Name: "会话宿主" + string(rune('A'+i))})
+			bot, err := bots.Create(ctx, ws.ID, bot.Input{Name: "会话宿主" + string(rune('A'+i))})
 			if err != nil {
 				t.Fatalf("create host bot: %v", err)
 			}

@@ -2,6 +2,7 @@ package skill
 
 import (
 	"context"
+	"github.com/mailang/mailang-server/internal/platform/dbtime"
 	"strings"
 	"testing"
 
@@ -14,7 +15,8 @@ import (
 func newSkillDB(t *testing.T) (*Service, *gorm.DB) {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/s.db"), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
+		NowFunc: dbtime.Now,
+		Logger:  logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
 		t.Fatalf("open: %v", err)

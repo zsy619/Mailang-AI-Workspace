@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"github.com/mailang/mailang-server/internal/platform/dbtime"
 	"github.com/mailang/mailang-server/internal/platform/security"
 )
 
@@ -82,7 +83,8 @@ func TestArchiveBackupAndRestoreIncludesUploads(t *testing.T) {
 
 	// 数据库也能用。
 	restored, err := gorm.Open(sqlite.Open(target), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
+		NowFunc: dbtime.Now,
+		Logger:  logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
 		t.Fatalf("open restored: %v", err)

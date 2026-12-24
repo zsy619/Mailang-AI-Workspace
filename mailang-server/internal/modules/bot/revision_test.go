@@ -13,13 +13,15 @@ import (
 	botmod "github.com/mailang/mailang-server/internal/modules/bot"
 	modelmod "github.com/mailang/mailang-server/internal/modules/models"
 	skillmod "github.com/mailang/mailang-server/internal/modules/skill"
+	"github.com/mailang/mailang-server/internal/platform/dbtime"
 	"github.com/mailang/mailang-server/internal/platform/security"
 )
 
 func newRevisionFixture(t *testing.T) (*botmod.Service, *skillmod.Service, *gorm.DB, string) {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/rev.db"), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
+		NowFunc: dbtime.Now,
+		Logger:  logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
 		t.Fatalf("open db: %v", err)

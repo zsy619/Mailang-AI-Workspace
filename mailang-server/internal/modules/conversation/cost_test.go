@@ -1,6 +1,7 @@
 package conversation
 
 import (
+	"github.com/mailang/mailang-server/internal/platform/dbtime"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -12,7 +13,8 @@ import (
 func costTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/cost.db"), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
+		NowFunc: dbtime.Now,
+		Logger:  logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
 		t.Fatalf("open db: %v", err)

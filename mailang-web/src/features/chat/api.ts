@@ -1,12 +1,30 @@
 import { http, qs } from '@/lib/http'
 import type { Conversation, ListResult, Message, ReviewItem, RunRecord } from '@/lib/types'
 
-export async function listConversations(
-  params: { bot_id?: string; q?: string; limit?: number; workspace_id?: string } = {},
-): Promise<Conversation[]> {
-  const data = await http.get<ListResult<Conversation>>(
-    `/conversations${qs({ bot_id: params.bot_id, q: params.q, limit: params.limit, workspace_id: params.workspace_id })}`,
+/**
+ * 分页拉取会话（返回游标）。
+ *
+ * 服务端对 `limit` 有硬上限（100），不传 limit 只给默认页大小（30）。
+ */
+export function listConversationsPage(
+  params: { bot_id?: string; q?: string; limit?: number; cursor?: string; workspace_id?: string } = {},
+): Promise<ListResult<Conversation>> {
+  return http.get<ListResult<Conversation>>(
+    `/conversations${qs({
+      bot_id: params.bot_id,
+      q: params.q,
+      limit: params.limit,
+      cursor: params.cursor,
+      workspace_id: params.workspace_id,
+    })}`,
   )
+}
+
+/** 拉取会话列表（只取第一页；语义已从「全部」变成「第一页」）。 */
+export async function listConversations(
+  params: { bot_id?: string; q?: string; limit?: number; cursor?: string; workspace_id?: string } = {},
+): Promise<Conversation[]> {
+  const data = await listConversationsPage(params)
   return data.items ?? []
 }
 

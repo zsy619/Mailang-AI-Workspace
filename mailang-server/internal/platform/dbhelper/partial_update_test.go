@@ -2,6 +2,7 @@ package dbhelper
 
 import (
 	"fmt"
+	"github.com/mailang/mailang-server/internal/platform/dbtime"
 	"strings"
 	"testing"
 	"time"
@@ -49,7 +50,8 @@ func findUpdate(captured []string, table string) string {
 // 这正是把 Save(整行) 换成局部更新的全部理由。
 func TestPartialUpdateDoesNotOverwriteOtherWriters(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/partial.db"), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
+		NowFunc: dbtime.Now,
+		Logger:  logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
 		t.Fatalf("open: %v", err)

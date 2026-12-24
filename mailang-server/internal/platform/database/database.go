@@ -15,6 +15,7 @@ import (
 
 	"github.com/mailang/mailang-server/internal/config"
 	convmod "github.com/mailang/mailang-server/internal/modules/conversation"
+	"github.com/mailang/mailang-server/internal/platform/dbtime"
 )
 
 // Open connects to the configured database and runs versioned-in-code
@@ -42,6 +43,8 @@ func Open(cfg *config.Config) (*gorm.DB, error) {
 	db, err := gorm.Open(dialector, &gorm.Config{
 		Logger:                                   logger.Default.LogMode(logMode),
 		DisableForeignKeyConstraintWhenMigrating: true,
+		// NowFunc 必须返回 **UTC**（理由见 dbtime.Now 的注释）。
+		NowFunc: dbtime.Now,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("connect database: %w", err)
@@ -67,6 +70,13 @@ func Open(cfg *config.Config) (*gorm.DB, error) {
 func EnsureDir(path string) error { return os.MkdirAll(path, 0o755) }
 
 var _ = time.Now
+
+// UTCNow 是 Gorm 的 NowFunc：所有自动时间戳都用 UTC。
+//
+// 见 dbtime.Now 的注释（约定本体在那里）。
+//
+// @deprecated 新调用方请直接用 dbtime.Now。
+func UTCNow() time.Time { return dbtime.Now() }
 
 // assignUUIDs is a safety net: any entity with a string primary key named "ID"
 // gets a UUID on create, even if a new service forgets to set one. Without this,

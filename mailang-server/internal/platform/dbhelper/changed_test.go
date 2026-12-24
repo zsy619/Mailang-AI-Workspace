@@ -1,6 +1,7 @@
 package dbhelper
 
 import (
+	"github.com/mailang/mailang-server/internal/platform/dbtime"
 	"testing"
 	"time"
 
@@ -27,7 +28,8 @@ func (sample) TableName() string { return "sample" }
 func testDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/h.db"), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
+		NowFunc: dbtime.Now,
+		Logger:  logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
 		t.Fatalf("open: %v", err)
