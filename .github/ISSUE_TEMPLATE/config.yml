@@ -1,0 +1,12 @@
+---
+name: 空白 issue
+description: 不需要模板的普通 issue
+labels: ["needs-triage"]
+body:
+  - type: textarea
+    id: body
+    attributes:
+      label: 内容
+      description: 描述一下你要说的事
+    validations:
+      required: true

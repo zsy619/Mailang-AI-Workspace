@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mailang/mailang-server/internal/platform/dbhelper"
+	"github.com/mailang/mailang-server/internal/platform/reqscope"
 	"github.com/mailang/mailang-server/pkg/apperr"
 )
 
@@ -69,7 +70,19 @@ func (s *Service) SetUsers(u UserResolver) *Service {
 }
 
 // CurrentUserID 返回当前请求者 id。
+//
+// 若本请求已经解析过身份（HTTP 中间件写入），直接复用——
+// 身份对单个请求是恒定的，重复解析只是浪费一次查询。
+//
+// 注意：这里**不**把结果写回 context。Go 的 context 是不可变的，
+// 子函数拿到的 ctx 副本改了不会影响调用方。
+// 真正写回 context 的地方是 HTTP 中间件（router 层）：
+// 它解析一次，往下传的就是带身份的 ctx。
 func (s *Service) CurrentUserID(ctx context.Context) (string, error) {
+	// 本请求已经解析过身份就直接复用。
+	if ident, ok := reqscope.IdentityOf(ctx); ok && ident.UserID != "" {
+		return ident.UserID, nil
+	}
 	if s.users == nil {
 		return "", apperr.Internal("身份模块未接入，无法校验工作空间权限")
 	}

@@ -7,6 +7,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/mailang/mailang-server/internal/platform/dbhelper"
+	"github.com/mailang/mailang-server/internal/platform/reqscope"
 	"github.com/mailang/mailang-server/pkg/apperr"
 )
 
@@ -40,7 +41,32 @@ func NewService(db *gorm.DB) *Service { return &Service{db: db} }
 
 // DefaultUser returns the single workspace owner, creating nothing: seeding
 // guarantees it exists on first boot.
+//
+// 若本请求已经解析过身份（HTTP 中间件写入），直接复用——
+// 身份对单个请求是恒定的，重复解析只是浪费一次查询。
+//
+// 注意：中间件的解析器装的就是**整行 User**，
+// 所以这里命中缓存时**零查询**，而不是「查 id 再查行」两次。
 func (s *Service) DefaultUser(ctx context.Context) (*User, error) {
+	// 本请求已经解析过身份就直接复用。
+	if ident, ok := reqscope.IdentityOf(ctx); ok {
+		if u, ok := ident.User.(*User); ok && u != nil {
+			return u, nil
+		}
+	}
+	return s.LookupUser(ctx)
+}
+
+// LookupUser 直接查库取当前用户，**不看请求作用域**。
+//
+// 它存在的唯一原因是避免**递归**：
+// 请求作用域里的解析器要查库，它的实现必须绕开 DefaultUser
+// （DefaultUser 会回头问作用域 → 解析器 → 自己 → 死锁）。
+//
+// 所以分工是：
+//   - LookupUser：只查库，永不查作用域（解析器用它）
+//   - DefaultUser：先问作用域，再回落查库（业务代码用它）
+func (s *Service) LookupUser(ctx context.Context) (*User, error) {
 	var u User
 	err := s.db.WithContext(ctx).Order("created_at asc").First(&u).Error
 	if err != nil {
