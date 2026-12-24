@@ -15,8 +15,8 @@ importers:
         specifier: ^1.26.0
         version: 1.26.0
       lucide-vue-next:
-        specifier: ^0.469.0
-        version: 0.469.0(vue@3.5.48(typescript@5.7.2))
+        specifier: ^1.0.0
+        version: 1.0.0(vue@3.5.48(typescript@5.7.2))
       markdown-it:
         specifier: ^14.1.0
         version: 14.3.4
@@ -777,8 +777,8 @@ packages:
   linkify-it@5.0.4:
     resolution: {integrity: sha512-LQa75vMl41qm+x6IfNJ36KR9eQwd+aKPJXe7CD1o2OWJvcWdSgN82g6uIO9JA4Z0z6jn5OLe70tcWUP/5OaLlg==}
 
-  lucide-vue-next@0.469.0:
-    resolution: {integrity: sha512-EjOap+vY3xEzCMrnaccDHO4BH3k3Lr+sOyvzRQCaayYxkxKla0w6Jr4h3cHAzA4vMSp63Dcy7vDiGeCPcCY+Gg==}
+  lucide-vue-next@1.0.0:
+    resolution: {integrity: sha512-V6SPvx1IHTj/UY+FrIYWV5faISsPSb8BnWSFDxAtezWKvWc9ZZ40PDrdu1/Qb5vg4lHWr1hs1BAMGVGm6V1Xdg==}
     deprecated: Package deprecated. Please use @lucide/vue instead.
     peerDependencies:
       vue: '>=3.0.1'
@@ -1601,7 +1601,7 @@ snapshots:
     dependencies:
       uc.micro: 2.1.0
 
-  lucide-vue-next@0.469.0(vue@3.5.48(typescript@5.7.2)):
+  lucide-vue-next@1.0.0(vue@3.5.48(typescript@5.7.2)):
     dependencies:
       vue: 3.5.48(typescript@5.7.2)
 

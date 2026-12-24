@@ -12,7 +12,7 @@
   "dependencies": {
     "@shikijs/langs": "^1.26.0",
     "@shikijs/themes": "^1.26.0",
-    "lucide-vue-next": "^0.469.0",
+    "lucide-vue-next": "^1.0.0",
     "markdown-it": "^14.1.0",
     "pinia": "^2.3.1",
     "shiki": "^1.26.0",
