@@ -87,6 +87,37 @@ updates:
           - "typescript"
           - "tailwindcss"
           - "@tailwindcss/*"
+    # 工具链的大版本跳跃全是 breaking change，需要人工适配：
+    #   · typescript 5 → 7：编译器行为变化，vue-tsc 也要跟着升
+    #   · vite 6 → 8：插件 API 与构建配置都在变
+    #   · vue-tsc 2 → 3：与 typescript 版本强绑定
+    # 让 Dependabot 只提 minor/patch，大版本留给人工发起。
+    ignore:
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "vite"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@vitejs/plugin-vue"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "vue-tsc"
+        update-types: ["version-update:semver-major"]
+      # 运行时框架的大版本：CI（typecheck + build）抓不到行为变更，
+      # 例如 pinia 2 → 4、vue-router 4 → 5 都改了 API 语义。
+      - dependency-name: "pinia"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "vue-router"
+        update-types: ["version-update:semver-major"]
+      # shiki 1 → 4 重写了 bundle 结构与 WASM engine，
+      # 高亮渲染要浏览器里才能验证，CI 覆盖不到。
+      - dependency-name: "shiki"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@shikijs/langs"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@shikijs/themes"
+        update-types: ["version-update:semver-major"]
+      # markdown-it 15 改了插件接口，第三方插件可能不兼容。
+      - dependency-name: "markdown-it"
+        update-types: ["version-update:semver-major"]
 
   # ---- GitHub Actions ----
   - package-ecosystem: github-actions
