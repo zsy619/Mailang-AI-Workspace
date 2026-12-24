@@ -498,7 +498,135 @@ func migrations() []migration {
 				return nil
 			},
 		},
+		{
+			Version: 19,
+			Name:    "substring_search_index",
+			Up: func(tx *gorm.DB) error {
+				// 给「子串搜索」加索引加速，**但不改语义**。
+				//
+				// 用户要的是 `LIKE '%q%'`（任意长度、任意位置的子串）。
+				// 实测两种分词器都不等价：
+				//   trigram：按 3 字符窗口切，2 字查询一个都命中不了
+				//   unicode61：只认完整词，「深度解析」查不到
+				//
+				// 所以这里只做**粗筛**：FTS 索引先缩小候选集，
+				// 服务层仍用 LIKE 精确校验。粗筛失效（查询太短 / 索引缺失 /
+				// 驱动不支持）时一律退回纯 LIKE —— 正确性不依赖这一步。
+				//
+				// 两个库分开实现（不能硬塞同一句 SQL）：
+				//   SQLite：FTS5 + tokenize='trigram'，靠 MATCH 粗筛
+				//   PostgreSQL：pg_trgm + GIN，LIKE 本身就能吃到索引
+				switch tx.Dialector.Name() {
+				case "sqlite":
+					return createSQLiteFTSSearch(tx)
+				case "postgres":
+					return createPostgresTrgmSearch(tx)
+				default:
+					return nil
+				}
+			},
+		},
 	}
+}
+
+// createSQLiteFTSSearch 建 FTS5（trigram）外部内容表与同步触发器。
+//
+// ## 为什么用 external content 表
+//
+// `content='ai_bot'` 让 FTS 表**只存索引**、不复制正文：
+// 正文仍在 ai_bot 里，FTS 表通过 rowid 指过去。
+// 这样不会把几万条 Bot 的提示词再存一份。
+//
+// ## 为什么需要三个触发器
+//
+// 外部内容表**不会自动同步**。漏掉 UPDATE / DELETE 触发器，
+// 索引就变成一份过期快照：改了名字搜不到、删了 Bot 还能搜出来。
+// UPDATE 要用「先 delete 再 insert」的写法，直接 UPDATE 会让索引与正文不一致。
+//
+// ## 为什么失败不算致命
+//
+// 某些 SQLite 构建不带 FTS5 或 trigram 分词器（实测 modernc 3.41.2 两者都有）。
+// 那种情况下建表会失败 —— 但这不该让服务起不来：
+// 搜索退回纯 LIKE 是**可接受的降级**（功能不缺，只是慢一点）。
+// 所以这里吞掉错误并打日志，而不是 return err。
+func createSQLiteFTSSearch(tx *gorm.DB) error {
+	// 先探一下：没有 FTS5/trigram 就整体跳过。
+	if err := tx.Exec(`CREATE VIRTUAL TABLE IF NOT EXISTS _fts_probe USING fts5(x, tokenize='trigram')`).Error; err != nil {
+		fmt.Printf("[mailang] 跳过搜索索引：当前 SQLite 不支持 FTS5 trigram（%v）；搜索将退回 LIKE\n", err)
+		return nil
+	}
+	_ = tx.Exec(`DROP TABLE IF EXISTS _fts_probe`).Error
+
+	stmts := []string{
+		`CREATE VIRTUAL TABLE IF NOT EXISTS ai_bot_fts USING fts5(
+			name, description, tags,
+			content='ai_bot', content_rowid='rowid',
+			tokenize='trigram'
+		)`,
+		// 首次填充：用 FTS5 的 'rebuild' 命令。
+		//
+		// ## 为什么不能用 INSERT ... SELECT ... WHERE rowid NOT IN (SELECT rowid FROM ai_bot_fts)
+		//
+		// 这是外部内容表（external content）的陷阱：
+		// 对 `ai_bot_fts` 做**普通 SELECT** 时，FTS5 会去**内容表**（ai_bot）
+		// 读列值 —— 所以 `SELECT rowid FROM ai_bot_fts` 返回的是
+		// ai_bot 的**全部 rowid**，而不是「已建索引的 rowid」。
+		//
+		// 结果：`rowid NOT IN (...)` 恒为假 → 一行都没插进去 → 索引是**空的**。
+		// 表现是搜索**永远返回 0 条**（而 LIKE 备份路径被粗筛挡在门外）。
+		// 这个 bug 是本轮实测抓出来的：迁移跑完 MATCH 返回 0，
+		// 而 plain SELECT 返回 3。
+		//
+		// 'rebuild' 是 FTS5 为此提供的标准命令：从内容表重建整个索引。
+		`INSERT INTO ai_bot_fts (ai_bot_fts) VALUES ('rebuild')`,
+		`CREATE TRIGGER IF NOT EXISTS ai_bot_fts_ai AFTER INSERT ON ai_bot BEGIN
+			INSERT INTO ai_bot_fts (rowid, name, description, tags)
+			VALUES (new.rowid, new.name, new.description, new.tags);
+		END`,
+		`CREATE TRIGGER IF NOT EXISTS ai_bot_fts_ad AFTER DELETE ON ai_bot BEGIN
+			INSERT INTO ai_bot_fts (ai_bot_fts, rowid, name, description, tags)
+			VALUES ('delete', old.rowid, old.name, old.description, old.tags);
+		END`,
+		`CREATE TRIGGER IF NOT EXISTS ai_bot_fts_au AFTER UPDATE ON ai_bot BEGIN
+			INSERT INTO ai_bot_fts (ai_bot_fts, rowid, name, description, tags)
+			VALUES ('delete', old.rowid, old.name, old.description, old.tags);
+			INSERT INTO ai_bot_fts (rowid, name, description, tags)
+			VALUES (new.rowid, new.name, new.description, new.tags);
+		END`,
+	}
+	for _, stmt := range stmts {
+		if err := tx.Exec(stmt).Error; err != nil {
+			fmt.Printf("[mailang] 搜索索引建立失败（搜索将退回 LIKE）：%v\n", err)
+			return nil
+		}
+	}
+	return nil
+}
+
+// createPostgresTrgmSearch 建 pg_trgm 扩展与 GIN 索引。
+//
+// PG 不需要改查询：`LIKE '%q%'` 会自动用 gin_trgm_ops 索引
+// （实测 5 万行时走 Bitmap Index Scan）。同一句 LIKE，
+// 语义与现状完全一致 —— 这是 PG 比 SQLite 省事的地方。
+//
+// 扩展不可用（托管 PG 有时禁装）时同样不是致命错误：退回顺序扫描。
+func createPostgresTrgmSearch(tx *gorm.DB) error {
+	if err := tx.Exec(`CREATE EXTENSION IF NOT EXISTS pg_trgm`).Error; err != nil {
+		fmt.Printf("[mailang] 跳过 pg_trgm：无法创建扩展（%v）；搜索将退回顺序扫描\n", err)
+		return nil
+	}
+	stmts := []string{
+		`CREATE INDEX IF NOT EXISTS idx_bot_name_trgm ON ai_bot USING gin (name gin_trgm_ops)`,
+		`CREATE INDEX IF NOT EXISTS idx_bot_desc_trgm ON ai_bot USING gin (description gin_trgm_ops)`,
+		`CREATE INDEX IF NOT EXISTS idx_conv_title_trgm ON ai_conversation USING gin (title gin_trgm_ops)`,
+	}
+	for _, stmt := range stmts {
+		if err := tx.Exec(stmt).Error; err != nil {
+			fmt.Printf("[mailang] pg_trgm 索引建立失败（搜索将退回顺序扫描）：%v\n", err)
+			return nil
+		}
+	}
+	return nil
 }
 
 // seedRevision 给一个 Bot 补一张初始版本快照（版本 1）。

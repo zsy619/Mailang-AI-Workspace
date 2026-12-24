@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   MessageSquarePlus,
@@ -16,15 +16,23 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import ModalDialog from '@/components/ui/ModalDialog.vue'
 import RecycleBinDialog from './components/RecycleBinDialog.vue'
 import ReviewInboxDialog from './components/ReviewInboxDialog.vue'
-import { createConversation, deleteConversation, listConversations, listPendingReviews, updateConversation } from './api'
+import {
+  createConversation,
+  deleteConversation,
+  listConversationsPage,
+  listPendingReviews,
+  updateConversation,
+} from './api'
 import { listBots } from '@/features/bot/api'
 import type { Bot, Conversation } from '@/lib/types'
 import { useAppStore } from '@/stores/app'
+import { useSessionStore } from '@/stores/session'
 import { useToast } from '@/lib/toast'
 import { groupByDay, relativeTime } from '@/lib/utils'
 
 const router = useRouter()
 const app = useAppStore()
+const session = useSessionStore()
 const toast = useToast()
 
 const conversations = ref<Conversation[]>([])
@@ -47,13 +55,24 @@ async function loadPendingCount() {
   }
 }
 
-const filtered = computed(() => {
-  const q = query.value.trim().toLowerCase()
-  if (!q) return conversations.value
-  return conversations.value.filter(
-    (c) => c.title.toLowerCase().includes(q) || c.last_message_preview.toLowerCase().includes(q),
-  )
-})
+// 搜索改成**服务端**搜索。
+//
+// 之前是客户端过滤：它要求先把全部会话拉下来。
+// 服务端现在默认只给一页（30），客户端过滤在超过一页时
+// 会漏结果，而用户完全看不出来。
+//
+// 另外还过滤了 `last_message_preview` —— 那个字段服务端不搜
+// （只有 title LIKE）。保留它没有意义：它只能搜到「已加载的那一页」里的预览，
+// 结果既不完整也不可预测。搜索只按标题，与后端契约一致。
+const filtered = computed(() => conversations.value)
+
+const PAGE = 30
+const nextCursor = ref('')
+const loadingMore = ref(false)
+const hasMore = computed(() => nextCursor.value !== '')
+const totalCount = computed(() => session.workspace?.conversation_count ?? conversations.value.length)
+
+let searchTimer = 0
 
 const grouped = computed(() => {
   const map = new Map<string, Conversation[]>()
@@ -75,11 +94,12 @@ async function load() {
     //
     // 顺带一提：这也是为什么 listBots 的签名保留「返回数组」——
     // 这些场景要的是「尽量多」，不是「分页」。
-    const [convData, botData] = await Promise.all([
-      listConversations({ limit: 60 }),
+    const [convPage, botData] = await Promise.all([
+      listConversationsPage({ q: query.value.trim() || undefined, limit: PAGE }),
       listBots({ limit: 200 }),
     ])
-    conversations.value = convData
+    conversations.value = convPage.items ?? []
+    nextCursor.value = convPage.next_cursor ?? ''
     bots.value = botData
   } catch (err) {
     toast.error((err as Error).message)
@@ -87,6 +107,33 @@ async function load() {
     loading.value = false
   }
 }
+
+/** 加载下一页（追加）。 */
+async function loadMore() {
+  if (!hasMore.value || loadingMore.value) return
+  loadingMore.value = true
+  try {
+    const page = await listConversationsPage({
+      q: query.value.trim() || undefined,
+      limit: PAGE,
+      cursor: nextCursor.value,
+    })
+    conversations.value = [...conversations.value, ...(page.items ?? [])]
+    nextCursor.value = page.next_cursor ?? ''
+  } catch (err) {
+    toast.error((err as Error).message)
+  } finally {
+    loadingMore.value = false
+  }
+}
+
+// 搜索防抖：避免每敲一个字就发一次请求。
+watch(query, () => {
+  window.clearTimeout(searchTimer)
+  searchTimer = window.setTimeout(() => void load(), 250)
+})
+
+onBeforeUnmount(() => window.clearTimeout(searchTimer))
 
 function openNew() {
   selectedBotId.value = bots.value[0]?.id ?? ''
@@ -154,7 +201,7 @@ watch(() => app.revision, () => void load())
 
 <template>
   <div class="flex h-full min-h-0 flex-col">
-    <PageHeader title="对话" :description="`共 ${conversations.length} 个会话，按最近活动排序`">
+    <PageHeader title="对话" :description="`共 ${totalCount} 个会话，按最近活动排序`">
       <template #actions>
         <div class="relative">
           <Search :size="14" class="absolute left-2.5 top-1/2 -translate-y-1/2 text-dim2" />
@@ -259,6 +306,14 @@ watch(() => app.revision, () => void load())
               </button>
             </div>
           </section>
+        </div>
+
+        <!-- 加载更多：只在服务端说「还有下一页」时出现。
+             没有它，一页 30 条之外的会话就永远看不到。 -->
+        <div v-if="hasMore" class="mt-4 flex justify-center">
+          <button type="button" class="ml-btn" :disabled="loadingMore" @click="loadMore">
+            {{ loadingMore ? '加载中…' : '加载更多' }}
+          </button>
         </div>
       </div>
     </div>

@@ -86,6 +86,8 @@ type Service struct {
 	skills SkillBinder
 	// actor 记录「谁改的」；可为 nil。
 	actor ActorProvider
+	// searchIdx 缓存「搜索粗筛索引是否可用」（每实例一份，不跨库共享）。
+	searchIdx searchIndexState
 }
 
 // Counter avoids importing the conversation package (which imports bot).
@@ -210,8 +212,7 @@ func (s *Service) ListPage(ctx context.Context, workspaceID, q string, limit int
 		Where("workspace_id = ?", workspaceID).
 		Order("updated_at desc, id desc")
 	if strings.TrimSpace(q) != "" {
-		like := "%" + strings.TrimSpace(q) + "%"
-		query = query.Where("name LIKE ? OR description LIKE ? OR tags LIKE ?", like, like, like)
+		query = s.applySearch(ctx, query, q)
 	}
 	// 游标：行值比较 (updated_at, id) < (?, ?)。
 	//
