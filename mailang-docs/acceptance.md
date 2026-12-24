@@ -28,7 +28,7 @@
 
 ### 3.1 接入真实 AI 模型 —— **部分完成（受账户状态阻塞）**
 
-- 已通过公开 API 创建真实供应商配置：`Qwen Plus（DashScope）`，Base URL `https://dashscope.aliyuncs.com/compatible-mode/v1`，密钥为 **AES-GCM 密文入库**，接口仅返回掩码 `sk-4…de68`。
+- 已通过公开 API 创建真实供应商配置：`Qwen Plus（DashScope）`，Base URL `https://dashscope.aliyuncs.com/compatible-mode/v1`，密钥为 **AES-GCM 密文入库**，接口仅返回掩码（形如 `sk-…`，只露首末各 4 位，便于用户辨认是哪一个 key）。
 - 真实调用已发出并收到供应商响应，但账户返回：
 
   ```
